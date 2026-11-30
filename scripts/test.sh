@@ -18,12 +18,17 @@ suite "CraCore" swift test --package-path Packages/CraCore
 suite "Shipped-issue tests" scripts/promises.py
 suite "Shipped-issue lock" python3 Tests/test_promises.py
 suite "Engine element checks" python3 Tests/test_element_checks.py
+suite "Chromium filter worker and loader" Tests/test-filter-worker.sh
+suite "Filter list scriptlets (#845)" node --test Tests/ScriptletTests.js
+suite "Engine security check" python3 Tests/test_engine_security.py
 suite "Web features map" python3 -I scripts/web-features.py
 suite "Web features check" python3 Tests/test_web_features.py
 suite "Notarize dist (#720)" scripts/test-notarize-dist.sh
 suite "Load paths (#720)" scripts/test-load-paths.sh
+suite "Scenario lines" scripts/test-scenario-line.sh
 if [ "${1:-}" != core ]; then
   suite "Browser manager" Tests/test-browser-manager.sh
+  suite "Filter group disclosure" scripts/test-filter-group-card.sh
   suite "Ask on Page DOM" scripts/test-ask-on-page-content.sh
   suite "Ask on Page quote scripts" scripts/test-ask-on-page-quotes.sh
   suite "Ask on Page service" scripts/test-ask-on-page-service.sh
@@ -49,16 +54,20 @@ if [ "${1:-}" != core ]; then
   suite "Extension state" scripts/test-extension-state.sh
   suite "Extension store migration" scripts/test-extension-store-migration.sh
   suite "Store and importers" scripts/test-store.sh
+  suite "Site icons" scripts/test-site-icons.sh
   suite "Tidy Downloads lifecycle" scripts/test-tidy-downloads.sh
   suite "Tidy Tabs model" scripts/test-tidy-tabs-model.sh
   suite "Tidy Tabs lifecycle" scripts/test-tidy-tabs.sh
+  suite "DNS provider menu" scripts/test-dns-provider-menu.sh
   suite "Policies" scripts/test-policies.sh
+  suite "Import skipped list" scripts/test-skipped-list.sh
   suite "Content blocker" scripts/test-content-blocker.sh
   suite "WebKit stores" scripts/test-webkit-stores.sh
   suite "Update channels" scripts/test-update-channels.sh
   suite "Feed counts kept on promote" scripts/test-feed-counts.sh
   suite "Command bar glyph" scripts/test-command-bar-glyph.sh
   suite "Command bar address selection" scripts/test-field-editor-selection.sh
+  suite "Command bar typing undo" scripts/test-field-typing-undo.sh
   suite "Folder glyph" scripts/test-folder-glyph.sh
   suite "Tidy title layout" scripts/test-tidy-title-layout.sh
   suite "Tidy title requests" scripts/test-tidy-titles.sh
@@ -66,6 +75,7 @@ if [ "${1:-}" != core ]; then
   suite "Emoji label" scripts/test-emoji-label.sh
   suite "Theme noise" scripts/test-theme-noise.sh
   suite "Chromium window corners" scripts/test-chromium-window-corners.sh
+  suite "Tooltip cover (#770)" scripts/test-tooltip-cover.sh
   suite "Picture in Picture corners" scripts/test-pip-corners.sh
   suite "Picture in Picture overlay" scripts/test-pip-overlay.sh
   suite "Music notes pixels" scripts/test-music-notes.sh

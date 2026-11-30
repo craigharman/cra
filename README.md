@@ -15,7 +15,8 @@
   <a href="https://apps.apple.com/app/id6834101298">iPhone (App Store)</a> ·
   <a href="https://crabrowser.app">crabrowser.app</a> ·
   <a href="https://crabrowser.app/release-notes">What's new</a> ·
-  <a href="https://crabrowser.app/help">Help</a>
+  <a href="https://crabrowser.app/help">Help</a> ·
+  <a href="https://discord.gg/nQMSBTgFRy">Discord</a>
 </p>
 
 <p align="center">
@@ -67,7 +68,7 @@ layer built in, so sites and Chrome extensions work as they do in Chrome.
 | Split View | ✅ |
 | Picture in Picture | ✅ |
 | Developer Mode | ✅ |
-| Library | ✅ |
+| Library | ✅ Media, Downloads, Easels, Spaces, Boosts and Archive; screenshots you take show up by themselves in the Library button's downloads list, ready to drag onto a page |
 | Air Traffic Control | ✅ |
 | Live folders | ✅ |
 | Profiles | ✅ |
@@ -77,7 +78,7 @@ layer built in, so sites and Chrome extensions work as they do in Chrome.
 | Easels | ✅ |
 | Boosts | ✅ |
 | Peek | ✅ |
-| Netflix, Disney+, Spotify and other DRM streaming | ✅ In Safari's engine with Apple's FairPlay; Disney+ and Prime Video [confirmed playing signed in](docs/protected-media.md#confirmed-playing), and any other site that asks for DRM can switch over |
+| Netflix, Disney+, Spotify and other DRM streaming | ✅ In Safari's engine with Apple's FairPlay; Disney+ and Prime Video [confirmed playing signed in](docs/protected-media.md#confirmed-playing). Not only a fixed list: [any site whose Widevine fails](docs/protected-media.md#widevine-that-fails) moves to Safari's engine by itself, signed in |
 | Notes | Left out: Arc itself no longer makes new Notes |
 | Arc Max | Ask on Page, Instant Links, Tidy Tabs, Tidy Tab Titles, Tidy Downloads and 5-Second Previews, on the Mac's Apple Intelligence; only Instant Links' search queries leave the Mac, to the search engine |
 
@@ -91,6 +92,11 @@ On first launch, or later from Cra ▸ Import from Arc or Dia…, Cra brings ove
   sign-ins.
 - **Yab and Ardia:** spaces, pinned tabs, folders and favorites, plus sign-ins and
   extensions, and Ardia's passwords. A space with sign-ins of its own lands on a Cra profile.
+- **Phi:** spaces, pinned tabs, folders and favorites, plus passwords, sign-ins and
+  extensions. A space on another Phi profile lands on a Cra profile.
+- **Crest:** spaces, favorites, pinned tabs, folders, open tabs and archived tabs, plus
+  passwords, sign-ins and extensions. Each space after the first lands on a Cra profile, as
+  each Crest space has sign-ins of its own.
 - **Dia, Chrome, Brave, Edge, Opera, Vivaldi, Chromium, Helium:** tabs, bookmarks, history,
   passwords, sign-ins and extensions.
 - **Zen and Firefox:** open tabs, bookmarks and history, and Zen's spaces, Essentials and
@@ -138,8 +144,8 @@ anonymous daily usage stats and crash reports, never the sites you visit
 requests to more than 22,000 ad and tracker domains.
 
 Pages run in Chromium's sandbox with site isolation, passwords and cookies are encrypted
-with a key in your Keychain, and new Chromium releases are checked daily and shipped as
-signed updates. [crabrowser.app/security](https://crabrowser.app/security) says what is
+with a key in your Keychain, and Chrome's security fixes are checked hourly and shipped
+as signed updates. [crabrowser.app/security](https://crabrowser.app/security) says what is
 and isn't covered. To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Support Cra

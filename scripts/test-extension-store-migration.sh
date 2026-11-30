@@ -11,6 +11,7 @@ xcrun swiftc -swift-version 5 -parse-as-library ${CRA_TEST_SWIFTC_FLAGS:-} "${CR
   -I "$TEST_DIR" -L "$TEST_DIR" -lCraCEF -Xlinker -rpath -Xlinker "$TEST_DIR" \
   Packages/CraCore/Sources/CraCore/ExtensionProfiles.swift \
   Packages/CraCore/Sources/CraCore/WebStoreInstalls.swift \
+  Packages/CraCore/Sources/CraCore/SharedExtensions.swift \
   Packages/CraCore/Sources/CraCore/UnpackedCopies.swift \
   Packages/CraCore/Sources/CraCore/ExtensionCopyRemovals.swift \
   Packages/CraCore/Sources/CraCore/PinnedExtensions.swift \
@@ -19,6 +20,7 @@ xcrun swiftc -swift-version 5 -parse-as-library ${CRA_TEST_SWIFTC_FLAGS:-} "${CR
   Packages/CraCore/Sources/CraCore/ExtensionIcons.swift \
   Packages/CraCore/Sources/CraCore/ExtensionProxyControl.swift \
   Packages/CraCore/Sources/CraCore/ExtensionIncognito.swift \
+  Packages/CraCore/Sources/CraCore/OtherBrowserData.swift \
   Sources/Cra/Services/Import/ExtensionImporter.swift Sources/Cra/Services/ExtensionStore.swift \
   Tests/ExtensionStoreSupport/AppServices.swift Tests/ExtensionStoreMigrationTests.swift \
   -o "$TEST_DIR/extension-migration-tests"

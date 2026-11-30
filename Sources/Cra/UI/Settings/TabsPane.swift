@@ -29,11 +29,11 @@ struct TabsPane: View {
             }
             SettingsFootnote("\(KeyBindingRegistry.shared.action("toggleToolbar")?.primary?.display ?? "⇧⌘D") in any window, or the View menu’s Show Toolbar, switches it too.")
             SettingsFeatureCard {
-                // GitHub #344, not in Arc: Arc's sidebar address opens its address panel on a click (#663).
-                SettingsToggleRow("Edit the address in the sidebar",
-                                  detail: "Clicking the address at the top of the sidebar lets you edit it right there instead of opening the command bar. \(KeyBindingRegistry.shared.action("editURL")?.primary?.display ?? "⌘L") still opens the command bar.",
-                                  isOn: $store.settings.editAddressInPlace,
-                                  enabled: store.settings.addressBarPlacement == .sidebar)
+                // GitHub #344, not in Arc: Arc's address opens its address panel on a click (#663).
+                // It applies to the toolbar's address as well (Discord #help, 25 Nov).
+                SettingsToggleRow("Edit the address in place",
+                                  detail: "Clicking the address, at the top of the sidebar or in the toolbar, lets you edit it right there instead of opening the command bar. \(KeyBindingRegistry.shared.action("editURL")?.primary?.display ?? "⌘L") still opens the command bar.",
+                                  isOn: $store.settings.editAddressInPlace)
             }
             .padding(.top, 12)
 
@@ -68,6 +68,18 @@ struct TabsPane: View {
                 SettingsSwitchRow("Translucent sidebar",
                                   detail: "The sidebar and the window around your pages turn to glass, so what’s behind the window shows through, darkened on a dark theme. The floating sidebar lets the page under it show through.",
                                   isOn: $store.settings.translucentSidebar) { SettingsArt.translucentSidebar }
+                SettingsCardDivider()
+                // Ideas #366, not in Arc: the now-playing cards in the sidebar's colour (NowPlayingTint).
+                SettingsSwitchRow("Player in the space’s colour",
+                                  detail: "The now-playing player at the bottom of the sidebar takes your space’s colour, like a selected tab, instead of Arc’s white or black.",
+                                  isOn: Binding(get: { store.settings.nowPlayingTint == .theme },
+                                                set: { store.settings.nowPlayingTint = $0 ? .theme : .arc })) { SettingsArt.nowPlayingTint }
+                SettingsCardDivider()
+                // Discussion #761, not in Arc: the island player (NowPlayingStyle), after Yab's.
+                SettingsSwitchRow("Player with artwork",
+                                  detail: "The now-playing player becomes a slim bar with the artwork, title and artist of what’s playing. Hover it for a progress bar and 15-second skips.",
+                                  isOn: Binding(get: { store.settings.nowPlayingStyle == .island },
+                                                set: { store.settings.nowPlayingStyle = $0 ? .island : .arc })) { SettingsArt.nowPlayingIsland }
             }
 
             SettingsHeader("Pages").padding(.top, 20)

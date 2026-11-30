@@ -31,6 +31,8 @@ cra-fullscreen-status.patch
 cra-devtools.patch
 cra-download-tabs.patch
 cra-content-blocking.patch
+cra-private-content-filter.patch
+cra-demand-content-filter.patch
 cra-page-menu.patch
 context-menu-embedded-view.patch
 cra-relaunch.patch
@@ -78,3 +80,11 @@ extension-store-copies-install-type.patch
 cra-boost-tint.patch
 cra-cast-dialog.patch
 renderer-startup-reused-process.patch
+cra-close-without-asking.patch
+cra-history-no-expiry.patch
+cra-page-window-bounds.patch
+cra-download-started-animation.patch
+extension-managed-by-cra.patch
+cra-hidden-filter-helper.patch
+extension-shared-storage.patch
+extension-shared-remove-hint.patch

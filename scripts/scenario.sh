@@ -20,6 +20,10 @@
 # on a snapshot that differs or couldn't be compared (a 1x display) even then: the snapshots gate.
 # Logs land in build/scenarios/<name>/.
 #
+# A line starting with # is a comment, and so is the rest of a line after a space, # and a space
+# ("budget stalls50=6   # why"). A # with text right after it belongs to the line (expect-log
+# fill #4B2323, a URL's fragment).
+#
 # Scenario lines: a cra:// command (sent through CRA_COMMAND_FILE, then `pace` seconds),
 # or one of
 #   wait <s>                    let the app work
@@ -47,17 +51,29 @@
 #                               import leaves an extension
 #   profile <folder>            its contents copied into the data folder before launch: files an
 #                               older Cra left (Tests/Fixtures/CEFProfile, Cra on CEF's cookies)
+#   hold-fds                    Cra starts with descriptors 3 and 4 already open (/dev/null), as a launcher that leaks
+#                               them, or macOS's own files opened before Chromium starts, leave them: where Chrome's
+#                               --remote-debugging-pipe has to go (#752)
 #   home                        a throwaway home folder, so downloads stay out of ~/Downloads
 #   crash-report <file>         copied into the throwaway home's Library/Logs/DiagnosticReports
 #                               before launch, as macOS leaves one (needs home)
 #   cover                       another app's window over the browser window, right above it in the window order
 #                               (scripts/cover-window/cover.m); ${COVER} is its pid, for cra://debug?yieldTo=${COVER}
+#   cover at <x,y,w,h>          the same app, its window at that frame (as cra://debug?littleFrame=) instead, clear of
+#                               the browser window: Slack beside it, the app the user was in over it (bystander) (#659)
 #   cover link                  that app, once in front, brings Cra forward, as for a link clicked in it (#607)
+#   bystander                   a second app's window over the browser window, as `cover`, that nothing brings forward:
+#                               the app in use on the browser window's display while a link comes from Slack (#659)
 #   click little-close          a real click (through the window server, scripts/hid-click/click.m) on the newest
 #                               Little Window's close button, only if that window is in front there; needs a screen
 #                               (requires screen), as Cra comes forward for it as for a mouse (#659)
 #   click toolbar-empty double  a real double click the same way on the focused page's toolbar where no button is (#685)
 #   click page-top double       the same 5 pt into the focused page's top (#685)
+#   click sidebar-empty         a real click the same way on the docked sidebar's empty space, under its rows (#722)
+#   click row <id> [move]       a real click the same way on the middle of the sidebar row for that item; with `move`
+#                               the pointer only moves there, as a hand rests it on the row (#743)
+#   click bar-delete <text>     a real click the same way on the ✕ of the open command bar's row whose address holds
+#                               <text>, after selecting that row (#779)
 #   bare-helper <suffix>        runs the engine's "Cra Helper (<suffix>)" with no arguments, as macOS launches the
 #                               Alerts helper for a notification click after it quit; fails unless it exits 0 in 10 s
 #   replace-app [chrome]        Cra.app replaced while Cra runs, as `brew upgrade --greedy` does: a scenario with this
@@ -65,10 +81,12 @@
 #                               and a copy of it one version on takes its place; with `chrome`, that copy's engine
 #                               is on another Chrome too (Versions/<chrome> moved), so new pages can't start (the
 #                               recorder's "launch failed" then counts as no crash)
+#   ends-a-page                the scenario ends a page's process itself (Task Manager's End task, #855): a renderer
+#                               the recorder saw "killed" then counts as no crash
 #   requires screen
 #   port <n>                   serve ${PAGE} on a fixed port (snapshots show the address)
 # The fixture server answers an address with ?delay=<s> (or &delay=<s>) that many seconds late, and /auth with an
-# HTTP sign-in (401 Basic) until the browser sends a user name and password.
+# HTTP sign-in (401 Basic) until the browser sends a user name and password, and /redirect?to=<path> with a 302 there.
 # ${FIXTURES}, ${ORIGIN} (that server's http://127.0.0.1:<port>, which also answers a POST with 204,
 # logs it to server.log and keeps its body in posts/), ${PAGE} (Tests/Fixtures/Pages/page.html from a local server, so it has a host
 # for developer mode and tab sleep), ${WEBKIT} (that server as http://localhost:<port>, a host the
@@ -288,7 +306,7 @@ class Server(http.server.ThreadingHTTPServer):
 class Handler(http.server.SimpleHTTPRequestHandler):
     # ?delay=<s> anywhere in the address: the answer (a page, or a 404) comes that many seconds late.
     def do_GET(self):
-        import base64, html, re, time
+        import base64, html, re, time, urllib.parse
         # /auth: a page behind a user name and password (HTTP Basic), as a router or an intranet asks for one:
         # 401 until the browser sends credentials, then a page titled with the user it signed in as.
         if self.path.startswith("/auth"):
@@ -307,6 +325,13 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+            return
+        # /redirect?to=<path>: a 302 to that path on this server, as a link shortener or a sign-in hop answers.
+        if self.path.startswith("/redirect"):
+            to = re.search(r"[?&]to=([^&]+)", self.path)
+            self.send_response(302)
+            self.send_header("Location", urllib.parse.unquote(to.group(1)) if to else "/page.html")
+            self.end_headers()
             return
         m = re.search(r"[?&]delay=([0-9.]+)", self.path)
         if m:
@@ -426,15 +451,19 @@ while read -r _ f; do cp -R "$(expand "$f")/." "$DATA/"; done < <(grep '^profile
 while read -r _ f; do mkdir -p "$DATA/home/Library/Logs/DiagnosticReports" && cp "$(expand "$f")" "$DATA/home/Library/Logs/DiagnosticReports/"; done < <(grep '^crash-report ' "$FILE")
 for i in "${!app_env[@]}"; do app_env[$i]="$(expand "${app_env[$i]}")"; done
 
+# hold-fds: this shell holds 3 and 4 open while it starts Cra, so Cra inherits them (#752).
+grep -q '^hold-fds' "$FILE" && exec 3</dev/null 4</dev/null
 CRA_DATA_DIR="$DATA" CRA_COMMAND_FILE="$CMD" CRA_HITCH_LOG="$HITCH" CRA_TEST_BACKGROUND=1 CRA_WEBKIT_HOSTS=localhost \
   CRA_ARC_DIR="$FIXTURES/Arc" CRA_FLAGS="${CRA_FLAGS:-}" \
   "${app_env[@]}" "$EXE" ${app_args[@]+"${app_args[@]}"} >"$OUT/stdout.log" 2>&1 &
 PID=$!
+grep -q '^hold-fds' "$FILE" && exec 3<&- 4<&-
 PIDS+=("$PID")
 
 cleanup() {
   for p in "${PIDS[@]}"; do kill -KILL "$p" 2>/dev/null; done
   [ -n "${COVER:-}" ] && kill "$COVER" 2>/dev/null
+  [ -n "${BYSTANDER:-}" ] && kill "$BYSTANDER" 2>/dev/null
   kill "$SERVER" "$STALLER" "$TRICKLER" "$WS_SERVER" 2>/dev/null
   cp "$DATA"/cra*.log "$OUT/" 2>/dev/null
   [ -n "${CRA_SCENARIO_DATA:-}" ] || rm -rf "$DATA"
@@ -472,10 +501,12 @@ PACE=0.2
 RSS_BUDGET=1500 MAXSTALL=1500 STALLS50=10 STALLS16= LAUNCHSTALL=1000 PERFCPU=0.1
 BASELINE=""
 
+# shellcheck source=scenario-line.sh
+source "$ROOT/scripts/scenario-line.sh"
 echo "$NAME (pid $PID, logs in ${OUT#$ROOT/})"
 while IFS= read -r raw || [ -n "$raw" ]; do
-  line="$(expand "${raw%%#*}")"
-  line="${line%"${line##*[![:space:]]}"}"
+  line="$(scenario_line "$raw")" || continue
+  line="$(expand "$line")"
   [ -z "$line" ] && continue
   alive || { problem "Cra exited during: $line"; break; }
   set -f; set -- $line; set +f
@@ -552,21 +583,35 @@ while IFS= read -r raw || [ -n "$raw" ]; do
         if [ -n "${COVER:-}" ] && kill -USR1 "$COVER" 2>/dev/null; then sleep 0.3; else problem "cover link: no cover window"; fi
         continue
       fi
+      [ "${2:-}" = "at" ] && [ -z "${3:-}" ] && { problem "cover at: no frame"; continue; }
       [ -x "$OUT/cover" ] || clang -fobjc-arc -framework AppKit "$ROOT/scripts/cover-window/cover.m" -o "$OUT/cover" 2>"$OUT/cover-build.log"
       if [ ! -x "$OUT/cover" ]; then problem "the cover window did not build (cover-build.log)"
       else
-        "$OUT/cover" "$PID" >"$OUT/cover.log" 2>&1 & COVER=$!
+        if [ "${2:-}" = "at" ]; then "$OUT/cover" "$PID" "$3" >"$OUT/cover.log" 2>&1 & COVER=$!
+        else "$OUT/cover" "$PID" >"$OUT/cover.log" 2>&1 & COVER=$!; fi
         for _ in $(seq 1 50); do grep -q '^covering' "$OUT/cover.log" && break; sleep 0.2; done
         grep -q '^covering' "$OUT/cover.log" && echo "  $(head -1 "$OUT/cover.log")" || problem "no cover window: $(cat "$OUT/cover.log")"
+      fi ;;
+    bystander)
+      [ -x "$OUT/cover" ] || clang -fobjc-arc -framework AppKit "$ROOT/scripts/cover-window/cover.m" -o "$OUT/cover" 2>"$OUT/cover-build.log"
+      if [ ! -x "$OUT/cover" ]; then problem "the cover window did not build (cover-build.log)"
+      else
+        "$OUT/cover" "$PID" >"$OUT/bystander.log" 2>&1 & BYSTANDER=$!
+        for _ in $(seq 1 50); do grep -q '^covering' "$OUT/bystander.log" && break; sleep 0.2; done
+        grep -q '^covering' "$OUT/bystander.log" && echo "  bystander $(head -1 "$OUT/bystander.log")" || problem "no bystander window: $(cat "$OUT/bystander.log")"
       fi ;;
     click)
       case "${2:-}" in
         little-close) ask="littleClose=point"; mark="little close point:" ;;
         toolbar-empty) ask="toolbarDoubleClick=point"; mark="toolbar empty point:" ;;
         page-top) ask="pageTop=point"; mark="page top point:" ;;
+        sidebar-empty) ask="sidebarEmpty=point"; mark="sidebar empty point:" ;;
+        row) ask="rowPoint=${3:-}"; mark="row point:" ;;
+        bar-delete) ask="commandBarDelete=${3:-}"; mark="command bar delete point:" ;;
         *) problem "click: unknown target ${2:-}"; continue ;;
       esac
       count=1; [ "${3:-}" = "double" ] && count=2
+      [ "${2:-}" = row ] && [ "${4:-}" = "move" ] && count=0
       [ -x "$OUT/click" ] || clang -fobjc-arc -framework AppKit "$ROOT/scripts/hid-click/click.m" -o "$OUT/click" 2>"$OUT/click-build.log"
       [ -x "$OUT/click" ] || { problem "the click helper did not build (click-build.log)"; continue; }
       seen=$(cat "$DATA"/cra*.log 2>/dev/null | grep -c "$mark")
@@ -612,12 +657,17 @@ while IFS= read -r raw || [ -n "$raw" ]; do
       fi
       rm -rf "$APP" && mv "$next" "$APP"
       echo "  Cra.app replaced by $version${2:+ on another Chrome}" ;;
-    fresh|requires|port|seed|env|arg|extension|profile|home|crash-report) ;;
+    fresh|requires|port|seed|env|arg|extension|profile|home|crash-report|hold-fds|ends-a-page) ;;
     *) problem "unknown scenario line: $line" ;;
   esac
 done < "$FILE"
 
 # Invariants.
+# A data file Cra can't read is set aside and Cra starts fresh, so a seed that doesn't decode runs the scenario on
+# a setup it never meant (#621's other-profile scenarios ran on Default only until 25 Nov 2026).
+if grep -q "unreadable, set aside as \.corrupt" "$DATA"/cra*.log "$OUT/stdout.log" 2>/dev/null; then
+  problem "a data file didn't load: $(grep -ho '[A-Za-z.-]* unreadable, set aside' "$DATA"/cra*.log "$OUT/stdout.log" 2>/dev/null | head -1)"
+fi
 if alive; then
   send "cra://debug?checkStore=1"; sleep 1
   rss=$(ps -o rss= -p "$PID" | tr -d ' ')
@@ -651,7 +701,8 @@ if alive; then
   if [ ! -s "$OUT/perf.json" ]; then problem "no perf.json from the performance recorder"
   else
     other_chrome=$(grep -c '^replace-app chrome' "$FILE")
-    verdict=$(python3 -I - "$OUT/perf.json" "$PERFCPU" "$hitch250" "$other_chrome" <<'PY'
+    ends_a_page=$(grep -c '^ends-a-page' "$FILE")
+    verdict=$(python3 -I - "$OUT/perf.json" "$PERFCPU" "$hitch250" "$other_chrome" "$ends_a_page" <<'PY'
 import json, sys
 r = json.load(open(sys.argv[1]))
 cpu, budget, hitch = r["selfCost"]["cpuPct"], float(sys.argv[2]), int(sys.argv[3])
@@ -666,6 +717,8 @@ if abs(seen - hitch) > max(2, hitch // 5): print(f"PROBLEM the recorder counted 
 ended = r["counters"].get("rendererTerminated", {})
 # A Cra.app replaced by one on another Chrome (replace-app chrome) has no helpers for this copy: that is the case.
 if sys.argv[4] != "0": ended.pop("launch failed", None)
+# A page the scenario ended itself (ends-a-page: Task Manager's End task) was killed, not crashed.
+if sys.argv[5] != "0": ended.pop("killed", None)
 if ended: print("CRASH pages crashed (“Aw, Snap!”) per the recorder: " + ", ".join(f"{k} ×{n}" for k, n in sorted(ended.items())))
 PY
 )

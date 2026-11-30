@@ -5,7 +5,21 @@ import WebKit
 protocol WebPageDelegate: AnyObject {
     func webPageDidChange(_ page: WebPage)
     func webPage(_ page: WebPage, didFinishLoading success: Bool)
-    func webPage(_ page: WebPage, didScrollBy delta: CGFloat, atTop: Bool)
+    func webPage(_ page: WebPage, didDragBy drag: CGFloat)
+    /// A finger came down on the page: the bottom bar's next travel is this drag's own.
+    func webPageDidBeginDrag(_ page: WebPage)
+    /// The page's content changed height: it may now fit its screen, or have more to scroll.
+    func webPageDidResizeContent(_ page: WebPage)
+    /// The finger let go at `velocity` points a second, positive with the page moving down: a
+    /// quick flick picks the bottom bar's end, else it settles by the way it was last going.
+    func webPageDidEndDrag(_ page: WebPage, velocity: CGFloat)
+    /// The page reached its top: the bottom bar is always there.
+    func webPageDidReachTop(_ page: WebPage)
+    /// Pull to refresh: how far the page is pulled below its top, for the band behind it.
+    func webPage(_ page: WebPage, didPull pull: CGFloat)
+    /// The pull's finger let go: the band goes back to the status bar. `full` says the pull
+    /// reached the refresh line, so the ring leaves with its own turn.
+    func webPageDidEndPull(_ page: WebPage, full: Bool)
     /// A link that asked for a new window.
     func webPage(_ page: WebPage, openInNewTab url: URL)
     /// "Open in Background Tab" on a link: a tab in the row, the page stays on screen (#572).
@@ -32,13 +46,29 @@ final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, UIScrollViewD
     let webKitOwnsInitialNavigation: Bool
     weak var delegate: WebPageDelegate?
     private var observations: [NSKeyValueObservation] = []
-    private var lastOffset: CGFloat = 0
-    private let pullIndicator = UIImageView(image: UIImage(systemName: "arrow.clockwise", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold)))
+    /// Where the finger was on the last drag event, to read how far it has moved since: the bar's
+    /// travel comes from the finger, so a bounce or a deceleration moves nothing.
+    private var lastDragTranslation: CGFloat?
+    private var pullHaptics = MobilePullHaptics()
+    /// How far the page has been pulled down below its top, from the drag's own translation.
+    private var pull: CGFloat = 0
+    /// Where the drag began, in the window's coordinates: the pull is measured from there, so
+    /// it follows the finger back up by the same amount it came down.
+    private var pullStartTranslation: CGFloat = 0
+    private var isPulling = false
+    /// Pinning the content offset calls this delegate again; this stops the recursion.
+    private var isPinningScroll = false
 
     /// Hosts whose unverifiable certificate the user chose to go on with, for this run of the app.
     static var certificateExceptions = MobileCertificateExceptions()
     /// Browse for Me is making this tab's page.
     var isBrowsing = false
+    /// The page's saved history is being restored and the saved scroll is small: put it at the
+    /// top when the scroll view reports the restored position.
+    var restoresAtTop = false
+    /// Called when the main frame's document has drawn (`drawnScript`): what a new tab from the search sheet waits
+    /// for under its cover (`MobileSheetLeave`).
+    var onDrawn: (() -> Void)?
     private(set) var isLoading = false
     private(set) var progress: Double = 0
     /// "Request Desktop Site": applied to every navigation of this tab while it is on.
@@ -83,7 +113,9 @@ final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, UIScrollViewD
         // black text sat on the app's black background in dark mode.
         webView.isOpaque = true
         webView.backgroundColor = .systemBackground
-        webView.scrollView.contentInsetAdjustmentBehavior = .automatic
+        // The app sets the page's scroll insets itself (the bar and the safe areas), so the
+        // viewport does not change when the page is transformed behind the search sheet.
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
         super.init()
         if let opener {
             siteOptions = opener.siteOptions
@@ -98,12 +130,15 @@ final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, UIScrollViewD
             webView.addGestureRecognizer(press)
         }
         webView.scrollView.delegate = self
-        pullIndicator.alpha = 0
-        pullIndicator.sizeToFit()
-        webView.scrollView.addSubview(pullIndicator)
+        // The bar rides the finger itself, not the scroll view's own events: a page with nothing
+        // to scroll (one exactly as tall as the screen) still drags it away, and a resize of the
+        // page while it moves cannot interrupt the bar's travel.
+        webView.scrollView.panGestureRecognizer.addTarget(self, action: #selector(panChanged(_:)))
         let controller = webView.configuration.userContentController
         controller.add(WeakScriptHandler(self), name: "craBlocked")
         controller.addUserScript(WKUserScript(source: Self.failedRequestScript, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        controller.add(WeakScriptHandler(self), name: "craDrawn")
+        controller.addUserScript(WKUserScript(source: Self.drawnScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         observations = [
             webView.observe(\.title) { [weak self] _, _ in self?.changed() },
             webView.observe(\.url) { [weak self] _, _ in self?.changed() },
@@ -118,6 +153,12 @@ final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, UIScrollViewD
             // The band behind the status bar takes these colours (MobileStatusBand, #657).
             webView.observe(\.themeColor) { [weak self] _, _ in self?.changed() },
             webView.observe(\.underPageBackgroundColor) { [weak self] _, _ in self?.changed() },
+            // A page whose content shrinks until it fits its screen has nothing behind the bar
+            // to hide, so its bar comes back (`MobileBarCollapse.contentChanged`).
+            webView.scrollView.observe(\.contentSize) { [weak self] _, _ in
+                guard let self else { return }
+                self.delegate?.webPageDidResizeContent(self)
+            },
         ]
         applyBlocking(for: URL(string: tab.url))
     }
@@ -164,7 +205,27 @@ final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, UIScrollViewD
     })();
     """
 
+    /// Tells the app once the document has been parsed and two frames have gone by, so its first paint is on screen:
+    /// before that a committed page shows its bare canvas, white for one that hasn't yet said it is dark.
+    /// A page Back or Forward restores from WebKit's back-forward cache is drawn again without being parsed again,
+    /// so its `pageshow` tells the app as well, and the page swipe's picture comes off it then.
+    private static let drawnScript = """
+    (() => {
+      const drawn = () => requestAnimationFrame(() => requestAnimationFrame(() => {
+        try { window.webkit.messageHandlers.craDrawn.postMessage(location.href); } catch (e) {}
+      }));
+      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', drawn, { once: true });
+      else drawn();
+      // A page brought back from the back-forward cache runs no script again, only this.
+      addEventListener('pageshow', e => { if (e.persisted) drawn(); });
+    })();
+    """
+
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "craDrawn" {
+            onDrawn?()
+            return
+        }
         guard unblockedSite == nil, let address = message.body as? String,
               ContentBlocker.shared.stops(url: address, onPage: webView.url?.host, with: siteOptions(webView.url?.host)),
               countedHosts.insert(address).inserted else { return }
@@ -176,24 +237,107 @@ final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, UIScrollViewD
         delegate?.webPageDidChange(self)
     }
 
-    /// The page as a picture, for the tab stack and the tab cards.
-    func takeSnapshot(_ done: @escaping (UIImage?) -> Void) {
+    /// The page as a picture, for the tab stack and the tab cards, `height` tall: the whole page
+    /// view, the part under the bar too, so a tab that grows into the page has its bottom from the
+    /// first frame.
+    func takeSnapshot(height: CGFloat, _ done: @escaping (UIImage?) -> Void) {
+        // A web view that is hidden, or under a hidden page, snapshots black. That black picture
+        // would then be the tab's preview until the next capture, so keep the last good one.
+        var view: UIView? = webView
+        while let current = view {
+            if current.isHidden || current.alpha < 0.01 { return done(nil) }
+            view = current.superview
+        }
         guard webView.window != nil, webView.bounds.width > 0 else { return done(nil) }
         let configuration = WKSnapshotConfiguration()
         configuration.snapshotWidth = NSNumber(value: Double(webView.bounds.width))
-        webView.takeSnapshot(with: configuration) { image, _ in done(image) }
+        let shown = min(max(0, height), webView.bounds.height)
+        configuration.rect = CGRect(x: 0, y: 0, width: webView.bounds.width, height: shown)
+        // A page laid out above the bar has a view shorter than a tab's picture: the picture
+        // keeps the tab's shape, the strip the bar covers in the page's own background.
+        let fill: UIColor = webView.underPageBackgroundColor ?? .systemBackground
+        webView.takeSnapshot(with: configuration) { image, _ in
+            guard let image, shown > 0, height > shown + 0.5 else { return done(image) }
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = image.scale
+            let size = CGSize(width: image.size.width, height: (image.size.height * height / shown).rounded())
+            done(UIGraphicsImageRenderer(size: size, format: format).image { context in
+                fill.setFill()
+                context.fill(CGRect(origin: .zero, size: size))
+                image.draw(at: .zero)
+            })
+        }
     }
 
-    /// The icons the page names for itself, largest first.
+    /// The picture kept of a history item, for the page swipe to show under the page and over the
+    /// web view until the page it goes to has drawn (`HistoryPictures`).
+    func historyPicture(for item: WKBackForwardListItem) -> UIImage? {
+        HistoryPictures.shared.picture(for: item)
+    }
+
+    /// Keeps the page as it is on screen as the picture of the current history item. It draws what
+    /// is already on screen, at 2× at most, without asking for a redraw, so it costs next to nothing
+    /// as the page is left. It draws the page's container, the band the app puts behind the status
+    /// bar included, as the page looks when it comes back; only while that container is at rest, not
+    /// pushed back behind the search sheet or carried by a swipe, where the picture would be of
+    /// something else. A web view that isn't on screen draws black or nothing, and that capture is
+    /// dropped rather than shown as the page.
+    func keepPictureOfCurrentItem() {
+        var view: UIView? = webView
+        while let current = view {
+            if current.isHidden || current.alpha < 0.01 { return }
+            view = current.superview
+        }
+        let page: UIView = webView.superview ?? webView
+        let bounds = page.bounds
+        guard webView.window != nil, bounds.width >= 1, bounds.height >= 1, page.transform == .identity else { return }
+        let format = UIGraphicsImageRendererFormat.preferred()
+        format.scale = min(format.scale, 2)
+        format.opaque = true
+        let picture = UIGraphicsImageRenderer(bounds: bounds, format: format).image { _ in
+            page.drawHierarchy(in: bounds, afterScreenUpdates: false)
+        }
+        keepPicture(picture)
+    }
+
+    /// Keeps `picture`, the page as it is on screen now, for the current history item.
+    func keepPicture(_ picture: UIImage) {
+        guard let item = webView.backForwardList.currentItem, !picture.looksBlank else { return }
+        HistoryPictures.shared.keep(picture, for: item)
+    }
+
+    /// Lets a main-frame navigation go ahead, then keeps the picture of the page it leaves: that
+    /// page stays on screen until the new one commits, and deciding first keeps the navigation from
+    /// waiting on the capture. A jump to a fragment of the same page leaves nothing behind.
+    private func allowMainFrame(_ navigationAction: WKNavigationAction, preferences: WKWebpagePreferences,
+                                decisionHandler: (WKNavigationActionPolicy, WKWebpagePreferences) -> Void) {
+        decisionHandler(.allow, preferences)
+        // Back and Forward are left out: WebKit may already count the page gone to as the current item, which would
+        // file this page's picture under it, and the swipe keeps the page's picture as it starts anyway. So is a
+        // reload, which leaves the page where it is (and a pull to refresh has it pulled down as it starts).
+        guard navigationAction.targetFrame?.isMainFrame == true,
+              navigationAction.navigationType != .backForward, navigationAction.navigationType != .reload,
+              let target = navigationAction.request.url,
+              !MobileHistoryPictures.isFragmentJump(from: webView.url?.absoluteString, to: target.absoluteString) else { return }
+        keepPictureOfCurrentItem()
+    }
+
+    /// The icons the page names for itself, best first (`MobileFavicons.bestFirst`): its own
+    /// favicon, in its own shape, before the touch icon, which is an app-icon square.
     func iconCandidates(_ done: @escaping ([String]) -> Void) {
+        guard let page = webView.url else { return done([]) }
         let script = """
-        (() => {
-          const links = [...document.querySelectorAll('link[rel~="apple-touch-icon"], link[rel~="apple-touch-icon-precomposed"], link[rel~="icon"]')];
-          const size = l => parseInt((l.getAttribute('sizes') || '0').split('x')[0]) || (l.rel.includes('apple') ? 180 : 16);
-          return links.filter(l => l.href && !l.href.endsWith('.svg')).sort((a, b) => size(b) - size(a)).slice(0, 3).map(l => l.href);
-        })()
+        [...document.querySelectorAll('head link[rel][href]')]
+          .map(l => ({rel: l.rel, href: l.href, sizes: l.getAttribute('sizes') || '', type: l.type || ''}))
         """
-        webView.evaluateJavaScript(script) { value, _ in done(value as? [String] ?? []) }
+        webView.evaluateJavaScript(script) { value, _ in
+            let links = (value as? [[String: String]] ?? []).compactMap { link in
+                link["rel"].flatMap { rel in
+                    link["href"].map { MobileFavicons.IconLink(rel: rel, href: $0, sizes: link["sizes"], type: link["type"]) }
+                }
+            }
+            done(MobileFavicons.bestFirst(links, page: page))
+        }
     }
 
     // MARK: Navigation
@@ -256,13 +400,14 @@ final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, UIScrollViewD
             let answer: (Bool) -> Void = { opened in
                 guard !answered else { return }
                 answered = true
-                decisionHandler(opened ? .cancel : .allow, preferences)
+                if opened { return decisionHandler(.cancel, preferences) }
+                self.allowMainFrame(navigationAction, preferences: preferences, decisionHandler: decisionHandler)
             }
             UIApplication.shared.open(url, options: [.universalLinksOnly: true]) { opened in answer(opened) }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { answer(false) }
             return
         }
-        decisionHandler(.allow, preferences)
+        allowMainFrame(navigationAction, preferences: preferences, decisionHandler: decisionHandler)
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
@@ -297,31 +442,129 @@ final class WebPage: NSObject, WKNavigationDelegate, WKUIDelegate, UIScrollViewD
 
     // MARK: Scrolling
 
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        // Each pull starts from silence, and warming the generator keeps the first tick prompt.
+        pull = 0
+        isPulling = false
+        pullHaptics.reset()
+        PressHaptics.preparePull()
+        // A finger on the page ends any wait for a place being put back.
+        restoresAtTop = false
+    }
+
+    /// The finger on the page: the bar's travel comes from here, a point for a point.
+    @objc private func panChanged(_ pan: UIPanGestureRecognizer) {
+        switch pan.state {
+        case .began:
+            lastDragTranslation = 0
+            delegate?.webPageDidBeginDrag(self)
+        case .changed:
+            let translation = dragTranslation(of: webView.scrollView)
+            if let last = lastDragTranslation, last != translation {
+                // The finger moving up scrolls the page down and closes the bar: positive.
+                delegate?.webPage(self, didDragBy: last - translation)
+            }
+            lastDragTranslation = translation
+        case .ended, .cancelled:
+            lastDragTranslation = nil
+            // A finger moving up sends the page down: positive, as for the drag. A touch taken
+            // away was never a flick.
+            let velocity = pan.state == .ended ? -pan.velocity(in: webView.window ?? webView).y : 0
+            delegate?.webPageDidEndDrag(self, velocity: velocity)
+        default:
+            break
+        }
+    }
+
+    /// The drag's vertical translation in the window, which does not move when the page's frame
+    /// does: the pull reads the finger exactly, both down and back up.
+    private func dragTranslation(of scrollView: UIScrollView) -> CGFloat {
+        scrollView.panGestureRecognizer.translation(in: webView.window ?? webView).y
+    }
+
+    /// Puts the content back at its top, where the page's frame begins: a pull moves the frame,
+    /// not the content, so the scroll view is never left scrolled.
+    private func pinToTop(_ scrollView: UIScrollView) {
+        scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: -scrollView.adjustedContentInset.top),
+                                    animated: false)
+    }
+
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        guard isPulling else { return }
+        // A slow pull's last scroll event can be short of where the finger actually let go.
+        pull = max(0, max(pull, dragTranslation(of: scrollView) - pullStartTranslation))
+        // Put the ring at the release's pull before it goes back, so a full one bumps.
+        delegate?.webPage(self, didPull: pull)
         // Pull to refresh acts on release: dragged back up first, nothing happens.
-        let pull = -(scrollView.contentOffset.y + scrollView.adjustedContentInset.top)
-        if MobileSwipe.refreshes(pullAtRelease: pull) {
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        let full = MobileSwipe.refreshes(pullAtRelease: pull)
+        if full {
+            PressHaptics.pullRefresh()
             webView.reload()
         }
-        pullIndicator.alpha = 0
+        // The line's tick may not have played before a slow pull's finger lifted; play it last.
+        if let tick = pullHaptics.tickOnRelease(pull: pull) {
+            PressHaptics.pullDetent(tick)
+        }
+        // The page's content stays at its top; the page's frame is what moved, and it goes back.
+        pinToTop(scrollView)
+        pull = 0
+        isPulling = false
+        pullHaptics.reset()
+        delegate?.webPageDidEndPull(self, full: full)
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         let offset = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
-        if scrollView.isTracking, offset < 0 {
-            // The reload arrow turns as the page is pulled and is whole once letting go reloads.
-            let progress = min(1, -offset / MobileSwipe.pullToRefreshDistance)
-            pullIndicator.alpha = progress
-            pullIndicator.transform = CGAffineTransform(rotationAngle: progress * .pi * 1.5)
-            pullIndicator.tintColor = progress >= 1 ? .label : .secondaryLabel
-            // Halfway down the gap the pull opens above the page.
-            pullIndicator.center = CGPoint(x: scrollView.bounds.midX, y: offset / 2)
+        // A page being put back reports places that are not its saved one on the way (the empty
+        // page's own bounce, the load's jumps). The saved place is a small positive scroll, and
+        // that is the one to put back at the top; a finger on the page ends the wait
+        // (`scrollViewWillBeginDragging`), so a later scroll is never mistaken for it.
+        if restoresAtTop, offset > 0.5, offset < CGFloat(PageHistory.restoreAtTopBelow) {
+            restoresAtTop = false
+            pinToTop(scrollView)
+            return
         }
-        let delta = offset - lastOffset
-        lastOffset = offset
-        guard scrollView.isTracking || scrollView.isDecelerating else { return }
-        delegate?.webPage(self, didScrollBy: delta, atTop: offset <= 0)
+        // The top of a page always has its bar, however the page got there — but not while a
+        // finger is on the page, which moves the bar itself. A page that fits has nothing to
+        // scroll, so its bar cannot be away in the first place.
+        if !scrollView.isDragging, offset <= 0 {
+            delegate?.webPageDidReachTop(self)
+        }
+        // A downward drag at the top moves the page's frame, not its content: the scroll view's
+        // own downward movement is gathered, and its content is pinned back at the top.
+        if scrollView.isTracking, isPulling || offset < -0.5 {
+            if !isPulling {
+                // The pull begins where the page reaches its top, so an earlier scroll up the
+                // page does not have to be retraced, and the overshoot that brought it there
+                // already counts as pull.
+                pullStartTranslation = dragTranslation(of: scrollView) + offset
+            }
+            isPulling = true
+            guard !isPinningScroll else { return }
+            let translation = dragTranslation(of: scrollView)
+            let pull = max(0, translation - pullStartTranslation)
+            if MobileSwipe.pullHandsOff(pull: pull) {
+                // Pushing back up past the top hands the rest of the drag to the page's own
+                // scrolling, so it continues into a normal scroll without a second gesture.
+                isPulling = false
+                self.pull = 0
+                pullHaptics.reset()
+                pinToTop(scrollView)
+                delegate?.webPageDidEndPull(self, full: false)
+                return
+            }
+            self.pull = pull
+            if abs(offset) > 0.01 {
+                isPinningScroll = true
+                pinToTop(scrollView)
+                isPinningScroll = false
+            }
+            if let tick = pullHaptics.tick(pull: pull) {
+                PressHaptics.pullDetent(tick)
+            }
+            delegate?.webPage(self, didPull: pull)
+            return
+        }
     }
 }
 

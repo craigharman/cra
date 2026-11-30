@@ -16,7 +16,7 @@ jobs:
   test:
     name: Tests
     # No Chromium download: Packages/CraCore and the harnesses compile only the files they test.
-    runs-on: macos-26
+    runs-on: xcode-27
     permissions:
       contents: read
       pull-requests: write
@@ -57,7 +57,7 @@ jobs:
     name: Build the iPhone app
     # No Chromium and no signing: the app, its widgets and share extension for the simulator.
     # Its UI tests (docs/ios.md) take over ten minutes and run on a Mac, not here.
-    runs-on: macos-26
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v7
 
@@ -71,7 +71,7 @@ jobs:
   build:
     name: Build Cra.app
     # Same runner as release.yml, so CI builds what ships.
-    runs-on: macos-26
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v7
 
@@ -88,6 +88,14 @@ jobs:
         run: |
           codesign --verify --deep --strict --verbose=2 build/Cra.app
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' build/Cra.app/Contents/Info.plist
+
+      # Cra's icon as this runner's Xcode 27 builds it from resources/AppIcon.icon (catalog, .icns, Settings tile), so
+      # its Dock looks can be checked on a Mac with an older Xcode or macOS (GitHub #739).
+      - name: Keep the app icon
+        uses: actions/upload-artifact@v7
+        with:
+          name: app-icon
+          path: build/app-icon
 
       # Launches the app three times and quits it; fails on a crash, hang or crash report.
       # Not blocking until it has proved steady on the hosted runners.
@@ -114,7 +122,7 @@ jobs:
   build-intel:
     name: Build Cra.app (Intel)
     # Every release ships an Intel copy too (scripts/release.sh), cross-compiled on this runner.
-    runs-on: macos-26
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v7
 

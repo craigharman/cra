@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Local synthetic fixtures for CraUITests: POST/opener pages (PopupTests), a passkey page
-(PasskeyTests), a block list and the script it stops (BlockingTests), a plain-http page and one to come back to from a refused address (PlainHTTPTests),
-links and a script redirect to other apps' addresses (ExternalLinkTests) and, given a certificate, the same pages over
-HTTPS with that certificate, which the simulator can't verify (CertificateTests). No external
-requests."""
+(PasskeyTests), a block list and the script it stops (BlockingTests), a plain-http page and one
+to come back to from a refused address (PlainHTTPTests), two pages to swipe Back between
+(PageGestureTests), links and a script redirect to other
+apps' addresses (ExternalLinkTests), a page naming two icons (TabSwitcherIconTests), a long page
+with a link to a short one and a two-tone page for the bottom bar's tests (CollapseBottomBarTests,
+PageUnderBarTests) and, given a certificate, the same pages over HTTPS with that certificate,
+which the simulator can't verify (CertificateTests). No external requests."""
 import argparse
 import html
 import struct
@@ -14,13 +17,24 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 
-def square_png(size=300, rgb=(255, 99, 71)):
-    """A solid size × size PNG, made here so the fixtures need no files (LinkMenuTests' Save to Photos, #713)."""
+def png(size, colour_type, rows):
+    """A size × size PNG of `rows` (RGB for colour type 2, RGBA for 6), made here so the fixtures need no files."""
     def chunk(kind, data):
         return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data) & 0xffffffff)
-    row = b'\x00' + bytes(rgb) * size
-    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', size, size, 8, 2, 0, 0, 0))
-            + chunk(b'IDAT', zlib.compress(row * size)) + chunk(b'IEND', b''))
+    raw = b''.join(b'\x00' + row for row in rows)
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', size, size, 8, colour_type, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b''))
+
+
+def square_png(size=300, rgb=(255, 99, 71)):
+    """A solid square (LinkMenuTests' Save to Photos, #713; an app-icon touch icon)."""
+    return png(size, 2, [bytes(rgb) * size] * size)
+
+
+def triangle_png(size=64, rgb=(230, 30, 30)):
+    """The top-left half in `rgb`, the rest see-through: an icon with a shape of its own."""
+    return png(size, 6, [b''.join(bytes(rgb) + b'\xff' if x + y < size else b'\x00' * 4 for x in range(size))
+                         for y in range(size)])
 
 
 class PopupHandler(BaseHTTPRequestHandler):
@@ -45,6 +59,13 @@ class PopupHandler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control', 'no-store')
         self.end_headers()
         self.wfile.write(encoded)
+
+    def image(self, data):
+        self.send_response(200)
+        self.send_header('Content-Type', 'image/png')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def do_GET(self):
         url = urlsplit(self.path)
@@ -99,13 +120,24 @@ function createPasskey() {
             # A picture to long-press for WebKit's image menu (LinkMenuTests, Save to Photos, #713).
             self.page('<title>Picture</title><h1>Picture</h1>'
                       '<img alt="Square" src="/picture.png" style="width:240px;height:240px">')
+        elif url.path == '/tall':
+            # Longer than the screen, with a link to one that fits: the bottom bar a scroll puts
+            # away comes back on the shorter page (CollapseBottomBarTests).
+            self.page('<title>Tall Fixture</title><h1>Tall Fixture</h1>'
+                      '<p><a href="/plain" style="font-size:32px">Short page</a></p>'
+                      '<div style="height:4000px"></div>')
         elif url.path == '/picture.png':
-            data = square_png()
-            self.send_response(200)
-            self.send_header('Content-Type', 'image/png')
-            self.send_header('Content-Length', str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
+            self.image(square_png())
+        elif url.path == '/icon-shapes':
+            # Names an app-icon square first and largest, as most sites do, then the site's own
+            # icon, a red triangle on see-through (TabSwitcherIconTests).
+            self.page('<link rel="apple-touch-icon" sizes="180x180" href="/icon-shapes/touch.png">'
+                      '<link rel="icon" sizes="32x32" href="/icon-shapes/triangle.png">'
+                      '<title>Icon Shapes</title><h1>Icon Shapes</h1>')
+        elif url.path == '/icon-shapes/touch.png':
+            self.image(square_png(180, (20, 80, 230)))
+        elif url.path == '/icon-shapes/triangle.png':
+            self.image(triangle_png())
         elif url.path == '/plain':
             # A plain-http page (PlainHTTPTests), opened by a domain name: iOS's App Transport
             # Security lets IP addresses and plain `localhost` through, but not `cra.localhost`.
@@ -114,6 +146,23 @@ function createPasskey() {
             # A page with a theme-color, long enough to scroll under the status bar (StatusBandTests, #657).
             self.page('<meta name="theme-color" content="#7F6BAB"><title>Themed</title><h1>Themed</h1>'
                       '<p style="height:3000px">Long</p>')
+        elif url.path == '/two-tones':
+            # A black top band over a white page bottom: the bar follows the bottom behind it,
+            # the status band the top (PageUnderBarTests). The black stops well above the bar: a
+            # full-screen block ran on under it, and the bar's ultra-thin material let it through.
+            self.page('<meta name="theme-color" content="#000000"><title>Two Tones</title>'
+                      '<style>html,body{margin:0;padding:0}</style>'
+                      '<div style="height:240px;background:black">'
+                      '<h1 style="color:white;padding:24px">Two Tones</h1></div>'
+                      '<div style="height:100vh;background:white"></div>')
+        elif url.path == '/swipe-first':
+            # Two pages in one tab's history, each its own colour, for a swipe Back that shows the page it goes
+            # back to underneath (PageGestureTests).
+            self.page('<title>Swipe First</title><style>body{background:#2e7d32;color:white}</style>'
+                      '<h1>Swipe First</h1><p><a style="color:white;font-size:40px" href="/swipe-second">Next page</a></p>')
+        elif url.path == '/swipe-second':
+            self.page('<title>Swipe Second</title><style>body{background:#1565c0;color:white}</style>'
+                      '<h1>Swipe Second</h1>')
         elif url.path == '/dark-page':
             # No theme-color, a dark background of its own (StatusBandTests, #657).
             self.page('<title>Dark Page</title><style>html,body{background:#123456;color:white}</style>'

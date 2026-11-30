@@ -54,13 +54,17 @@ Launch arguments put the app in a state for a screenshot or a test:
 | `-CraSummarize YES` | Summarizes the first page once it has loaded |
 | `-CraSyncDir <folder>` or `demo` | The folder the Mac's sidebar syncs into, or a made-up sidebar |
 | `-CraHoldConnecting YES` | Keeps the Spaces sheet on "Connecting", for a screenshot |
+| `-CraDemoSpaces <n>` | With `-CraSyncDir demo`, n more empty Spaces, more than the icon bar fits (#885) |
+| `-CraHoldPill YES` | Keeps the New Tab pill pressed in, as under a finger |
 | `-CraSyncDelay <seconds>` | Makes each read of the synced sidebar take that long |
 | `-CraFakeVoice <text>` | What voice search hears instead of the microphone |
 | `-CraShowVoice YES` | Holds the voice overlay up, for a screenshot |
 | `-CraOnboarding YES` | Shows onboarding on a test's data folder |
+| `-CraCountHaptics YES` | Counts each haptic tick in its control's accessibility value and a hidden `haptic-count` element, for UI tests; pull to refresh has no control, so it only adds to the total |
+| `-CraTraceNewTabDrawer YES` | Keeps the new tab drawer's rise, field morph, material and side-button state in hidden `new-tab-drawer-trace` and `new-tab-drawer-drag-trace` elements, for UI tests |
 
 Writing a UI test (`iOS/CraUITests`): pages are `data:` addresses passed with `-CraOpenURL`, so
-no test needs the network. The exceptions are the tests that need a real http(s) page (`PopupTests`' form POSTs, `PlainHTTPTests`, `CertificateTests`, `ExternalLinkTests`):
+no test needs the network. The exceptions are the tests that need a real http(s) page (`PopupTests`' form POSTs, `PlainHTTPTests`, `CertificateTests`, `ExternalLinkTests`, `TabSwitcherIconTests`):
 `scripts/ios.sh test` starts `iOS/Tests/popup_server.py` on a free loopback port for the run. XCUITest drops quotes from launch arguments, so a test page has none
 (`<button onclick=alert(1234)>`, not `alert('hi')`), and typed addresses have no spaces
 (attributes separated by slashes). Web content changed by script does not reach the test's view
@@ -103,6 +107,90 @@ Xcode ▸ Settings ▸ Accounts, or with an App Store Connect API key given as `
 the repo). The app record for `dk.kildahl.cra` has to exist in App Store Connect before the
 first upload. Builds are for iPhone and iPad (`TARGETED_DEVICE_FAMILY = 1,2`); `CRA_IOS_SIM="Cra iPad" scripts/ios.sh test …` runs the UI tests on an iPad simulator.
 Create other iPads (13-inch, mini) by hand with `xcrun simctl create "<name>" <type id>`; names must not contain parentheses.
+
+### On the iPhone Duo
+
+On the Duo, the Spaces sheet's backgrounds (sync intro, Connecting, share prompt, icon bar) run under the status column, while its content stays in the safe area.
+
+The open Duo is treated like a small iPad (#866, Victor's call on 0xJeu's proposal, 27 Nov 2026), decided by
+`MobileScreenClass` (an iPhone whose screen's short side is at least 600 pt is `wide`): App Settings and the App Icon
+picker open at full height, the bottom bar's tab and menu buttons keep within 540 pt in the middle, the onboarding
+Next button and the Spaces buttons are no wider than 540 pt (SheetHost's cap), and the tab switcher stays a carousel
+laid out as on the widest iPhone (440 pt) in the middle of the screen. The closed Duo keeps its status icons following
+the page, and neither screen has a status band. iPads and iPhones keep their layouts.
+
+On the closed screen, the search field and the tab switcher’s cards stay left of the status column; the rule applies only to a portrait-shaped window with a side inset, so iPhones keep their layout.
+
+The icon grid's width cap (54074522) already fixed the open-screen icon-step overflow; the onboarding fit rule fixes the demo steps.
+
+Onboarding keeps the iPhone layout and scales down only a step's phone or icon grid when the step would otherwise leave the screen, as on the Duo's open and closed screens.
+On the Duo, onboarding's demo phone is a miniature of the Duo's closed or unfolded screen, chosen by a short screen with a one-sided safe-area inset; iPhones and iPads keep the iPhone mock. The Duo status cluster is inset 20 logical points from the top and 26 from the trailing edge to clear the rounded corner and white border. The Duo-only Pinch article continues through the miniature to its clipped bottom edge. Blocking keeps the closed page blank below the photo; on the unfolded page, its article starts below the switch and continues past the clipped bottom edge. The switch keeps the iPhone's proportional bottom offset. Blocking’s outer screen width and white fill apply only to the Duo miniatures, preserving the iPhone’s rounded edges.
+
+The closed-screen harness repro is these two tests, run together on the existing Duo:
+
+```sh
+CRA_IOS_SIM="Cra Duo" scripts/ios.sh test CraUITests/GestureTests/testFlickingUpFromTheTabButtonTogglesTheTwoLatestTabs CraUITests/BrowseToggleTests/testBrowseForMeCanBeTheSearchEngine
+```
+
+On the unfixed harness the focused card is sought at an iPhone 17's fixed left edge, and
+the search-engine row is tapped without scrolling the short Settings sheet into view.
+
+Create the Duo explicitly on the installed iOS 27.1 runtime (find its id with
+`xcrun simctl list runtimes`):
+
+```sh
+xcrun simctl create "Cra Duo" com.apple.CoreSimulator.SimDeviceType.iPhone-Duo <iOS 27.1 runtime id>
+CRA_IOS_SIM="Cra Duo" scripts/ios.sh test CraUITests/GestureTests CraUITests/SettingsTests
+```
+
+`scripts/ios.sh` would otherwise create an iPhone 17 under that name. Set posture (closed,
+half open, open) in Simulator, not in the script. The harness takes geometry from the app's
+window because `app.frame` is portrait-swapped when open. XCTest screenshots can be black on
+the inner screen; `CRA_IOS_SIM="Cra Duo" scripts/ios.sh shot /tmp/duo.png` is the picture to
+trust. Pass `--display` to `simctl io screenshot` too, or it can return the Duo's unlit display.
+On the open screen, `app.windows.firstMatch.screenshot()` produces pixels. The colour check
+tries screen, window, then app captures and reports which produced pixels. If all are blank,
+it skips, except the promised Spaces background test, which fails on blank or mismatched captures.
+
+StatusBandTests skips on the Duo: the right-hand column or
+top-right status cluster has no top safe area, and band placement is an open product question
+(duo research, finding 8). PageUnderBarTests skips before iOS 26 (no obscured content insets)
+and on the Duo (the pixel check).
+
+Expected failures on the **closed** Duo (app bugs and unresolved iOS 27 behaviour; these tests
+remain enabled):
+
+| Test | Cause |
+| --- | --- |
+| `LinkMenuTests/testAPrivateBackgroundTabWaitsInTheRow` | Link long-press menu does not open (unresolved, as Save to Photos) |
+| `LinkMenuTests/testAPrivateTabsLinksStayPrivate` | Link long-press menu does not open (unresolved, as Save to Photos) |
+| `LinkMenuTests/testSaveToPhotosFromAnImageKeepsTheAppRunning` | Image long-press menu does not open (unresolved) |
+| `AppLinkTests/testALinkNoAppClaimsLoadsHere` | iOS 27/unresolved app-link handoff |
+| `CustomSearchEngineTests/testACustomEngineTakesTheSearch` | Custom engine not saved after the alert's Save (unresolved) |
+| `ExternalLinkTests/testATappedMessageLinkOpensMessages` | iOS 27 Messages handoff |
+| `PageRestoreTests/testAScrolledPageOpensWhereItWasAfterTheAppIsClosed` | Page restore unresolved |
+| `PlainHTTPTests/testBackFromARefusedAddressReturnsToThePageBefore` | Menu below the 678 pt screen after typing, on a reused simulator only; passes on a fresh Duo (unresolved) |
+| `ShareExtensionTests/testTheShareSheetSavesThroughTheExtension` | iOS 27 extension unresolved |
+| `AppIconDockTests/testChangeAppIconShowsTheDock` | Intermittent in research; passed rerun |
+
+Expected failures on the **open and half-open** Duo:
+
+| Test | Cause |
+| --- | --- |
+| `AppLinkTests/testALinkNoAppClaimsLoadsHere` | iOS 27/unresolved app-link handoff |
+| `ExternalLinkTests/testATappedMessageLinkOpensMessages` | iOS 27 Messages handoff |
+| `PageRestoreTests/testAScrolledPageOpensWhereItWasAfterTheAppIsClosed` | Page restore unresolved |
+| `ShareExtensionTests/testTheShareSheetSavesThroughTheExtension` | iOS 27 extension unresolved |
+| `PlainHTTPTests/testBackFromARefusedAddressReturnsToThePageBefore` | HTTP/keyboard unresolved |
+| `LinkMenuTests/testAPrivateBackgroundTabWaitsInTheRow` | Title never arrives |
+| `PageBasicsTests/testADownloadIsSavedAnnouncedAndListed` | Download name numbering |
+| `SpacesTests/testTheMacsSpacesOpenFromTheTabRow` | Synced Spaces unresolved |
+| `SpacesTests/testSpacesBackgroundsReachTheWindowEdges` | XCTest inner-screen capture does not match the window |
+| `CustomSearchEngineTests/testACustomEngineTakesTheSearch` | Alert Save |
+
+These lists record the research expectations, not exemptions in the harness. Other failures
+need hierarchy or `simctl` screenshot evidence to distinguish a harness miss from a Cra bug.
+Locked test bodies and `Tests/promises.lock` stay unchanged.
 
 ## App Store
 

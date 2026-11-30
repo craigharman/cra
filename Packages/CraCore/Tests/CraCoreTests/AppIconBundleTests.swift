@@ -2,25 +2,25 @@ import CraCore
 import Testing
 
 struct AppIconBundleTests {
-    /// X, 20 Nov 2026: a picked icon (an .icns of the user's own) changed the Dock but not Finder or
-    /// /Applications. Arc puts the picked icon on its app too, and again at every launch, since an update
-    /// replaces the bundle; picking Arc's own icon takes it off.
-    @Test func aPickedIconGoesOnTheAppAndTheDefaultComesOff() {
-        #expect(AppIconBundle.change(picked: "midnight", defaultID: "segments", bundleHasCustomIcon: false) == .put)
-        // Already on it, perhaps another icon picked before: put it again (Arc's applier does the same).
-        #expect(AppIconBundle.change(picked: "custom", defaultID: "segments", bundleHasCustomIcon: true) == .put)
-        #expect(AppIconBundle.change(picked: "segments", defaultID: "segments", bundleHasCustomIcon: true) == .takeOff)
-        // The bundle's own icon and nothing on it: the app never writes to its bundle.
-        #expect(AppIconBundle.change(picked: "segments", defaultID: "segments", bundleHasCustomIcon: false) == .none)
+    /// GitHub #724: a picked icon on Cra.app (Finder's `Icon\r` file and its com.apple.FinderInfo flag) breaks the
+    /// app's signature: `codesign --strict` refuses the attribute, and lsd kept registering the app launch-disabled
+    /// with trustd busy. The app never puts an icon on itself, whatever is picked; the Dock tile (applicationIconImage
+    /// and the CraDockTile plug-in) shows the pick.
+    @Test(.bug("https://github.com/VictorKildahl/cra/issues/724")) func theAppNeverPutsAnIconOnItself() {
+        #expect(AppIconBundle.change(bundleHasFinderIcon: false) == .none)
     }
 
-    /// At launch the picked icon goes back on only when an update brought a bundle without it, so a launch
-    /// doesn't rewrite the app each time; Segments still takes a leftover one off.
-    @Test func atLaunchOnlyWhatIsMissing() {
-        #expect(AppIconBundle.change(picked: "midnight", defaultID: "segments", bundleHasCustomIcon: false, atLaunch: true) == .put)
-        #expect(AppIconBundle.change(picked: "midnight", defaultID: "segments", bundleHasCustomIcon: true, atLaunch: true) == .none)
-        #expect(AppIconBundle.change(picked: "segments", defaultID: "segments", bundleHasCustomIcon: true, atLaunch: true) == .takeOff)
-        #expect(AppIconBundle.change(picked: "segments", defaultID: "segments", bundleHasCustomIcon: false, atLaunch: true) == .none)
+    /// One that 0.1.54 or 0.1.55 put there comes off at the next launch or pick, so the signature holds again.
+    @Test(.bug("https://github.com/VictorKildahl/cra/issues/724")) func anIconAnEarlierCraPutOnTheAppComesOff() {
+        #expect(AppIconBundle.change(bundleHasFinderIcon: true) == .takeOff)
+    }
+
+    /// `codesign --strict` refuses a com.apple.FinderInfo attribute on the bundle whatever it holds, and the
+    /// `Icon\r` file is outside the sealed Contents: either counts as an icon on the app.
+    @Test(.bug("https://github.com/VictorKildahl/cra/issues/724")) func anythingOfAFinderIconCounts() {
+        #expect(!AppIconBundle.hasFinderIcon(finderInfo: nil, iconFile: false))
+        #expect(AppIconBundle.hasFinderIcon(finderInfo: [UInt8](repeating: 0, count: 32), iconFile: false))
+        #expect(AppIconBundle.hasFinderIcon(finderInfo: nil, iconFile: true))
     }
 
     /// Finder's custom icon flag (kHasCustomIcon, 0x0400) is in the finder flags, bytes 8-9 of the
@@ -37,13 +37,51 @@ struct AppIconBundleTests {
         #expect(!AppIconBundle.hasCustomIcon(finderInfo: [0, 0, 0, 0, 0, 0, 0, 0, 0x04]))
     }
 
-    /// Segments, the bundle's own, is given to the Dock like any other pick. Left to the Dock, the bundle's icon came
-    /// from its cache: since a pick goes on Cra.app (056ae73b) that was the icon picked before, so picking Segments
-    /// after Original kept Original in the Dock (Victor, 23 Nov 2026).
-    @Test func theDockIsGivenSegmentsToo() {
-        #expect(AppIconBundle.dockImage(picked: "segments", defaultID: "segments") == "segments")
-        #expect(AppIconBundle.dockImage(picked: "original", defaultID: "segments") == "original")
-        #expect(AppIconBundle.dockImage(picked: "custom", defaultID: "segments") == "custom")
+    /// GitHub #739: Segments, the bundle's own icon, is left to the Dock, which draws it in the icon style picked in
+    /// System Settings ▸ Appearance (Default, Dark, Clear, Tinted), as it does every app's. A picture the app hands
+    /// the Dock is drawn as it is, so from 0.1.55, which gave the Dock Segments' picture, Cra's icon stayed light in
+    /// a dark Dock. A pick is still given to the Dock: it isn't the bundle's icon, so only the app can show it.
+    @Test(.bug("https://github.com/VictorKildahl/cra/issues/739")) func segmentsIsLeftToTheDockSoItFollowsTheIconStyle() {
+        #expect(AppIconBundle.dockImage(picked: "segments", defaultID: "segments", bundleIconStale: false) == nil)
+        #expect(AppIconBundle.dockImage(picked: "original", defaultID: "segments", bundleIconStale: false) == "original")
+        #expect(AppIconBundle.dockImage(picked: "custom", defaultID: "segments", bundleIconStale: false) == "custom")
+    }
+
+    /// GitHub #884: the icon switches with macOS's light and dark (Icon & widget style Auto, or Dark) only when it is
+    /// the bundle's own, Segments, which macOS draws from its Icon Composer icon with a light and a dark look
+    /// (AppIconCatalogTests). The other picks, Original among them, are pictures the Dock draws as given, as Arc's
+    /// are: Arc 1.174.3's AppIcon has no dark appearance in its Assets.car.
+    @Test(.bug("https://github.com/VictorKildahl/cra/issues/884")) func onlyTheBundlesOwnIconSwitchesWithLightAndDark() {
+        for picked in ["segments", "original", "midnight", "custom"] {
+            let switches = AppIconBundle.dockImage(picked: picked, defaultID: "segments", bundleIconStale: false) == nil
+            #expect(switches == (picked == "segments"), "\(picked)")
+        }
+    }
+
+    /// The one case the Dock is given Segments' picture: this launch found a Finder icon an earlier Cra put on
+    /// Cra.app (0.1.54, 0.1.55; #724). The Dock's cache of the bundle's icon can then still be the icon picked
+    /// before, so Segments picked after Original kept Original (Victor, 23 Nov 2026), until the next launch.
+    @Test(.bug("https://github.com/VictorKildahl/cra/issues/739")) func segmentsIsGivenToTheDockWhileItsCacheMayBeStale() {
+        #expect(AppIconBundle.dockImage(picked: "segments", defaultID: "segments", bundleIconStale: true) == "segments")
+        #expect(AppIconBundle.dockImage(picked: "original", defaultID: "segments", bundleIconStale: true) == "original")
+    }
+
+    /// Setting applicationIconImage, even to nil, hands the Dock a picture of the bundle's icon, drawn outside the
+    /// icon style: a launch with Segments never touches it, and picking Segments after a pick takes the pick back.
+    @Test(.bug("https://github.com/VictorKildahl/cra/issues/739")) func aLaunchWithSegmentsLeavesTheApplicationIconAlone() {
+        #expect(!AppIconBundle.setsApplicationIcon(giving: false, gaveBefore: false))
+        #expect(AppIconBundle.setsApplicationIcon(giving: true, gaveBefore: false))
+        #expect(AppIconBundle.setsApplicationIcon(giving: false, gaveBefore: true))
+    }
+
+    /// Settings ▸ Icon's Segments tile is the icon the Dock shows: on macOS 26 the Dock draws the Icon Composer icon
+    /// (the glass Segments, #739), so the tile is its picture; on macOS 14 and 15 AppIcon.icns, the sticker. 3225cbae
+    /// changed the Dock's and left the tile the sticker (giladgd on #690). The other icons are the same everywhere.
+    @Test(.bug("https://github.com/VictorKildahl/cra/issues/865")) func theSegmentsTileIsTheIconTheDockShows() {
+        #expect(AppIconBundle.previewName(for: "segments", defaultID: "segments", macOSMajor: 26) == "segments-glass")
+        #expect(AppIconBundle.previewName(for: "segments", defaultID: "segments", macOSMajor: 27) == "segments-glass")
+        #expect(AppIconBundle.previewName(for: "segments", defaultID: "segments", macOSMajor: 15) == "segments")
+        #expect(AppIconBundle.previewName(for: "segments", defaultID: "segments", macOSMajor: 14) == "segments")
+        #expect(AppIconBundle.previewName(for: "original", defaultID: "segments", macOSMajor: 26) == "original")
     }
 }
-

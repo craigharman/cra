@@ -42,6 +42,13 @@ struct SpacePalette {
     var darkGradient = false
     /// Settings ▸ Tabs ▸ "Translucent sidebar" (Ideas #366): the colours over SidebarGlass's material.
     var glass = false
+    /// One colour over Arc's material, and whether macOS itself shows Dark: with the window inactive, Arc lays both
+    /// on a dark grey on macOS Dark (SidebarBackdrop.solidInactiveDark, #876).
+    var oneColour = false
+    var macOSDark = false
+    /// The sidebar's colour at the bottom of the tab list, opaque, as it shows over its material: what a
+    /// now-playing card in the theme's colour is laid over (NowPlayingTint.theme, Ideas #366).
+    var playerGround: Color = .clear
 
     /// Arc's one-colour opacity (SpaceTheme.solidAlpha, where the measurements are).
     static func solidAlpha(intensity: Double) -> Double { SpaceTheme.solidAlpha(intensity: intensity) }
@@ -108,6 +115,8 @@ extension SpaceTheme {
         p.lightMaterial = glass ? !theme.isDark : lightMaterial
         p.darkGradient = !glass && theme.drawnOverDarkGradientMaterial
         p.glass = glass
+        p.oneColour = !glass && theme.solid
+        p.macOSDark = SystemAppearance.shared.macOSDark
         return p
     }
 
@@ -137,7 +146,9 @@ extension SpaceTheme {
         let material = glass ? SidebarGlass.ground(dark: dark) : overMaterial && lightMaterial ? 0.75 : 0.2
         let ground = alphaTop < 1 ? Color(white: material).blendedToward(stops[0], alphaTop) : stops[0]
         let darkFill = ground.blendedToward(.white, 0.14)
-        return SpacePalette(
+        let bottom = stops[stops.count - 1]
+        let playerGround = alphaBottom < 1 ? Color(white: material).blendedToward(bottom, alphaBottom) : bottom
+        var palette = SpacePalette(
             isDark: dark,
             gradientColors: stops,
             textPrimary: dark ? .white.opacity(0.92) : SpaceTheme.inkColor(self.accent ?? base[0]),
@@ -171,6 +182,8 @@ extension SpaceTheme {
             vibrant: vibrant || solid || glass,
             solid: overMaterial
         )
+        palette.playerGround = playerGround
+        return palette
     }
 }
 
@@ -193,6 +206,12 @@ final class SystemAppearance: @unchecked Sendable {
     /// View ▸ Appearance set to Dark (true) or Light (false), nil on Automatic: every space's sidebar
     /// takes it, as Arc's one appearance setting does (#700).
     private(set) var forcedDark: Bool?
+
+    /// macOS's own Light or Dark, also while View ▸ Appearance forces the app's: what Arc's material follows when
+    /// its window is inactive (#876). macOS writes AppleInterfaceStyle "Dark" in Dark and none in Light.
+    var macOSDark: Bool {
+        forcedDark == nil ? isDark : UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
+    }
 
     /// View ▸ Appearance changed (WebsiteAppearance.forcesDark).
     @MainActor func setForced(_ dark: Bool?) { if dark != forcedDark { forcedDark = dark } }

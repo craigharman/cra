@@ -25,6 +25,10 @@ final class ExtensionPopupWindow: NSWindow {
     private static let testFile = ProcessInfo.processInfo.environment["CRA_DATA_DIR"]
         .map { URL(fileURLWithPath: $0).appendingPathComponent("extension-popup-offset.txt") }
 
+    /// Posted when Cra told a Chrome window it gained or lost focus (ChromiumPageFocus): Chrome then orders that
+    /// window's children, and takes a popup's bubble back from its frame (#786).
+    static let chromeFocusMayHaveChanged = Notification.Name("craChromeFocusMayHaveChanged")
+
     private static var current: ExtensionPopupWindow?
     /// When the mouse-down that closed the last popup happened (event time), if one did.
     private static var closingClick: TimeInterval?
@@ -41,11 +45,15 @@ final class ExtensionPopupWindow: NSWindow {
     static var pointer: () -> NSPoint = { NSEvent.mouseLocation }
     static var leftButtonDown: () -> Bool = { NSEvent.pressedMouseButtons & 1 != 0 }
     private var observers: [NSObjectProtocol] = []
+    /// The Space-change observer, on the workspace's own notification center.
+    private var workspaceObserver: NSObjectProtocol?
     private var clickMonitor: Any?
     private var placing = false
     /// A title-bar drag is under way (willMove is only posted for those, not when the main
     /// window carries this child along).
     private var dragging = false
+    /// The title-bar drag is Cra's own (dragTitleBar), not one macOS runs.
+    private var ownDrag = false
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
@@ -130,8 +138,24 @@ final class ExtensionPopupWindow: NSWindow {
             MainActor.assumeIsolated { w?.mouseDown(elsewhere: event) }
             return event
         }
+        // Chrome takes its bubble back onto its own window whenever that window's focus, visibility or Space changes
+        // (NativeWidgetNSWindowBridge::OrderChildren re-adds every child whose parent isn't it), and the bubble then
+        // stops moving with the frame (#786). Take it back once Chrome is done.
+        let center = NotificationCenter.default
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
+                     NSWindow.didChangeOcclusionStateNotification, Self.chromeFocusMayHaveChanged] {
+            w.observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak w] _ in
+                DispatchQueue.main.async { MainActor.assumeIsolated { w?.keepBubble() } }
+            })
+        }
+        w.workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification,
+                                                                             object: nil, queue: .main) { [weak w] _ in
+            DispatchQueue.main.async { MainActor.assumeIsolated { w?.keepBubble() } }
+        }
         w.observers.append(NotificationCenter.default.addObserver(forName: NSWindow.willMoveNotification, object: w, queue: .main) { [weak w] _ in
             MainActor.assumeIsolated {
+                // Whatever moves the frame carries the bubble only while it is the frame's child.
+                w?.keepBubble()
                 // Only the user's drag of this frame's title bar (AppKit says willMove on its first
                 // leftMouseDragged) starts one: not a move of the frame for any other reason (#634).
                 guard let w, w.isUserGesture(NSApp.currentEvent, [.leftMouseDown, .leftMouseDragged]) else { return }
@@ -145,15 +169,96 @@ final class ExtensionPopupWindow: NSWindow {
         })
     }
 
+    /// Chrome's bubble back in this frame if Chrome took it onto its own window (#786): there it no longer moved
+    /// with the frame, so a drag left the page behind or let it trail, and a page outside its frame missed clicks.
+    private var bubbleTakenBack = 0
+    private func keepBubble() {
+        guard let bubble, Self.current === self, isVisible, bubble.parent !== self else { return }
+        bubble.parent?.removeChildWindow(bubble)
+        addChildWindow(bubble, ordered: .above)
+        bubbleTakenBack += 1
+        HitchMonitor.mark("extension popup: bubble taken back from Chrome's window (\(bubbleTakenBack))")
+    }
+
+    /// The press that may start a title-bar drag. Cra drags the frame itself (#786): in a drag macOS runs, the page
+    /// (Chrome's bubble, a child window) moved with the frame only as far as macOS carries child windows, and on macOS
+    /// 27.2 it trailed behind the frame and missed the click after (MotasR, 0.1.56 to 0.1.58), though not on 26.
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown { keepBubble() }
+        if event.type == .leftMouseDown, event.clickCount == 1, Self.leftButtonDown(), pressesTitleBar(event) {
+            dragTitleBar()
+            return
+        }
+        super.sendEvent(event)
+    }
+
+    /// The events of a title-bar drag after its press, as AppKit's own tracking takes them; a test stands in.
+    static var nextDragEvent: (NSWindow) -> NSEvent? = { window in
+        window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp], until: .distantFuture, inMode: .eventTracking, dequeue: true)
+    }
+
+    /// A press on the frame's title bar that drags it, not on a traffic light.
+    private func pressesTitleBar(_ event: NSEvent) -> Bool {
+        guard event.window === self, isMovable else { return false }
+        let titleHeight = max(Self.titleBarHeight, frame.height - contentLayoutRect.maxY)
+        guard event.locationInWindow.y >= frame.height - titleHeight else { return false }
+        guard let root = contentView?.superview else { return true }
+        var hit = root.hitTest(root.convert(event.locationInWindow, from: nil))
+        while let view = hit {
+            if view is TrafficLight { return false }
+            hit = view.superview
+        }
+        return true
+    }
+
+    /// Moves the frame with the pointer until the button comes up, and the page with it in the same step: taken back
+    /// from Chrome if Chrome took it, and put under the title bar. The drop is where later popups hang (#634).
+    private func dragTitleBar() {
+        let startPointer = Self.pointer(), startOrigin = frame.origin
+        dragging = true
+        ownDrag = true
+        dragStart = NSPoint(x: frame.minX, y: frame.maxY)
+        dragPointer = startPointer
+        defer { ownDrag = false; dragging = false }
+        while let event = Self.nextDragEvent(self) {
+            let p = Self.pointer()
+            var target = NSRect(origin: NSPoint(x: startOrigin.x + p.x - startPointer.x, y: startOrigin.y + p.y - startPointer.y),
+                                size: frame.size)
+            // As a drag macOS runs keeps the title bar below the menu bar.
+            if let screen = NSScreen.screens.first(where: { $0.frame.contains(p) }) { target = constrainFrameRect(target, to: screen) }
+            keepBubble()
+            // One screen update for both windows, so no frame shows the frame moved and the page not yet.
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0
+                if frame.origin != target.origin { setFrameOrigin(target.origin) }
+                pinBubbleInFrame()
+            }
+            if event.type == .leftMouseUp { break }
+        }
+        keepDrop()
+    }
+
     /// Sizes the frame to the popup page and puts the bubble in it (Chrome re-anchors the
     /// bubble to its hidden toolbar whenever the page resizes).
     private func layout() {
         guard let bubble, !placing else { return }
+        keepBubble()
+        // Cra's own drag places the frame until its drop, the button already up on its last step (#786).
+        if ownDrag {
+            pinBubbleInFrame()
+            return
+        }
         // While the title bar is dragged AppKit carries the bubble along; afterwards the
         // frame stays where it was dropped.
         if dragging {
             // Through the drop too: the frame's own didMove comes on the leftMouseUp, maybe after the bubble's.
-            if Self.leftButtonDown() || isUserGesture(NSApp.currentEvent, [.leftMouseDragged, .leftMouseUp]) { return }
+            // The frame stays where the pointer has it, but a bubble Chrome moved (it re-anchors it whenever the page
+            // resizes) goes straight back under its title bar: left where Chrome put it, the page trailed behind its
+            // frame until the drop and missed clicks (#786, 0.1.57).
+            if Self.leftButtonDown() || isUserGesture(NSApp.currentEvent, [.leftMouseDragged, .leftMouseUp]) {
+                pinBubbleInFrame()
+                return
+            }
             // The button is up: where the pointer took the frame is where the user dropped it (#664).
             if followsPointer() { keepDrop() }
             dragging = false
@@ -182,6 +287,19 @@ final class ExtensionPopupWindow: NSWindow {
         let origin = NSPoint(x: frame.minX + border - page.minX, y: frame.minY + border - page.minY)
         if bubble.frame.origin != origin { bubble.setFrameOrigin(origin) }
         roundPageCorners()
+    }
+
+    /// The bubble back under the frame's title bar, the frame where it is (in a drag the pointer has it).
+    private func pinBubbleInFrame() {
+        guard let bubble, !placing else { return }
+        placing = true
+        defer { placing = false }
+        let inset = Self.bubbleInset
+        let titleHeight = max(Self.titleBarHeight, frame.height - contentLayoutRect.maxY)
+        let page = pageRectInBubble ?? NSRect(x: inset, y: inset, width: bubble.frame.width - 2 * inset, height: bubble.frame.height - 2 * inset)
+        let border = ExtensionPopupFrame.border
+        let origin = NSPoint(x: frame.minX + border - page.minX, y: frame.maxY - titleHeight - page.maxY)
+        if bubble.frame.origin != origin { bubble.setFrameOrigin(origin) }
     }
 
     /// The popup page's view (Chromium's RenderWidgetHostViewCocoa) in Chrome's bubble.
@@ -223,7 +341,11 @@ final class ExtensionPopupWindow: NSWindow {
     }
 
     private func userMoved() {
-        guard dragging, !placing, bubble != nil else { return }
+        guard dragging, !ownDrag, !placing, bubble != nil else { return }
+        // Chrome may have taken the bubble mid-drag, leaving it behind while the frame went on: take it back now and
+        // put it under the title bar, or it follows at the offset it was left at until the drop (#786, 0.1.57).
+        if bubble?.parent !== self, Self.leftButtonDown() { keepBubble() }
+        if Self.leftButtonDown() { pinBubbleInFrame() }
         // A title-bar drag ends in one didMove, on its leftMouseUp. Until 0.1.51 `dragging` stayed set
         // until the next layout, and a move after that (the window carrying the frame along, into full
         // screen or across a display) became the offset every later popup hung by, away from its
@@ -240,6 +362,8 @@ final class ExtensionPopupWindow: NSWindow {
         }
         if event?.type == .leftMouseUp || (!gesture && !held) { dragging = false }
         keepDrop()
+        // The drop: a bubble Chrome took during the drag stayed where it was; it goes back into the frame (#786).
+        if !dragging, bubble?.parent !== self { layout() }
     }
 
     /// The frame moved by as much as the pointer since the drag began.
@@ -312,6 +436,26 @@ final class ExtensionPopupWindow: NSWindow {
 
     /// The point (screen) the popup on screen hangs from, nil while none is.
     static var shownAnchor: NSPoint? { current.map { $0.anchor } }
+    /// Close Tab or Close Window (⌘W, ⇧⌘W, or what they are bound to) pressed in an extension's popup closes the popup,
+    /// as Arc's BrowserExtensionWindowController.closeCurrentItem: does. It closed the tab behind it (#727): Chrome's
+    /// bubble has the keyboard. `window` is the window the key went to. False when it isn't a popup's.
+    static func closes(forCloseCommandIn window: NSWindow?) -> Bool {
+        guard let window else { return false }
+        if let w = current, let bubble = w.bubble, window === bubble || window === w {
+            w.performClose(nil)
+            return true
+        }
+        // The page window that stands in for a popup, or Chrome's window for its page inside it.
+        if let page = ExtensionPageWindow.shown, window === page || window.parent === page {
+            page.performClose(nil)
+            return true
+        }
+        return false
+    }
+
+    /// The window that has the keyboard while a popup is up (Chrome's bubble, or the page window that stands in for
+    /// a popup), for a scenario's keys (#727).
+    static var keyboardWindow: NSWindow? { current?.bubble ?? ExtensionPageWindow.shown }
     /// The frame (screen) of the popup on screen, nil while none is.
     static var shownFrame: NSRect? { current?.frame }
 
@@ -337,6 +481,8 @@ final class ExtensionPopupWindow: NSWindow {
         if let e = NSApp.currentEvent, e.type == .leftMouseDown { Self.closingClick = e.timestamp }
         for o in observers { NotificationCenter.default.removeObserver(o) }
         observers = []
+        if let workspaceObserver { NSWorkspace.shared.notificationCenter.removeObserver(workspaceObserver) }
+        workspaceObserver = nil
         if let clickMonitor { NSEvent.removeMonitor(clickMonitor) }
         clickMonitor = nil
         if let bubble {
@@ -419,6 +565,7 @@ private final class TrafficLight: NSView {
 @MainActor
 final class ExtensionPageWindow: NSWindow, NSWindowDelegate, @preconcurrency CraBrowserDelegate {
     private static var current: ExtensionPageWindow?
+    static var shown: ExtensionPageWindow? { current?.isVisible == true ? current : nil }
     nonisolated static let minSize = NSSize(width: 25, height: 25)
     nonisolated static let maxSize = NSSize(width: 800, height: 600)
 

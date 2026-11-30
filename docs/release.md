@@ -9,6 +9,10 @@ Everything is scripted; the only manual part is obtaining the certificate once.
 ## One-time setup
 
 1. **Apple Developer Program** membership for the account that will sign.
+1. **Xcode 27**, on the Mac that builds a release and on the runners (`runs-on: xcode-27`). Cra's icon
+   (`resources/AppIcon.icon`, Gilad's Icon Composer icon) uses macOS 27 features only Xcode 27's actool and
+   ictool read; `scripts/compile-app-icon.sh` stops a release (`CRA_RELEASE=1`) on an older Xcode. Day-to-day
+   builds on Xcode 26 still work, with the icon flattened and a warning.
 2. **Developer ID Application certificate.** In Xcode → Settings → Accounts → Manage
    Certificates, add "Developer ID Application". Export it from Keychain Access as a
    `.p12` with a password. Note the identity string, for example
@@ -379,10 +383,13 @@ ungoogled-chromium's and the branding in the tree. Publish both CPUs into one pr
 `scripts/fetch-engine.sh` pins `ENGINE_VERSION` and `ENGINE_RELEASE`; bump the `-<n>` suffix to publish a changed
 build of the same Chrome version.
 
-**A release ships the newest engine.** Pushing a `vX.Y.Z` tag from Claude Code runs
-`scripts/check-cef-release-hook.sh` (the CEF-era name), which stops the push when Chrome's newest stable for macOS
-(Google's version history) is newer than `ENGINE_VERSION`, or when the pinned release lacks the arm64 or the
-Intel archive; `release.sh` checks again (`scripts/check-engine-update.sh --check`). `CRA_ALLOW_OLD_ENGINE=1`
+**A release ships an engine with every Chrome security fix.** Pushing a `vX.Y.Z` tag from Claude Code runs
+`scripts/check-cef-release-hook.sh` (the CEF-era name), which stops the push when `ENGINE_VERSION` lacks a security
+fix Chrome stable has shipped or the stable Mac build Google serves is newer, or when the pinned release lacks the
+arm64 or the Intel archive. The check reads each CVE in the Chrome Releases posts and looks for its bug in
+Chromium's commits, so an engine on a newer Beta branch is checked too (on 159.0.8154.13 Beta, the old number
+check missed 158's critical CVE-2026-134401). `.github/workflows/engine-updates.yml` runs it hourly and opens an
+issue naming the CVEs and the build to move to; `release.sh` checks again (`scripts/check-engine-update.sh --check`). `CRA_ALLOW_OLD_ENGINE=1`
 ships the pinned engine anyway, for an urgent fix while the new one builds; in CI that's the repository variable
 `CRA_ALLOW_OLD_ENGINE` = `1`, deleted after the release.
 
