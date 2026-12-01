@@ -90,7 +90,9 @@ jobs:
     name: Merge and test (no secrets)
     needs: find
     if: needs.find.outputs.new == 'true'
-    runs-on: macos-26
+    # release.yml's image, so this tests what it builds. On macos-26's older Xcode, Dialogs'
+    # ↩ glyph check (#876) lands 1 pt off and its queue kept timing out.
+    runs-on: xcode-27
     env:
       TAG: ${{ needs.find.outputs.tag }}
       BASE: ${{ needs.find.outputs.base }}
