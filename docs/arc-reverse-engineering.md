@@ -62,6 +62,14 @@ Legend: [O] observed in shipped artifact or data file, [I] inference, [U] unknow
   (command bar "Show History; History"), selector `showAllHistory:`, Chromium's history page; View Archive is
   `viewArchive` ("Archive"), with no key. Cra keeps the id `viewArchive` for its ⌘Y row (keybindings.json) and
   calls Arc's View Archive `showArchive` (CraCore `HistoryPage`).
+- [O live] Library ▸ Archived Tabs ▸ Restore, Arc 1.176 (1 Dec 2026, screenshots of the row's button and its menu
+  of Restore and Delete): the Library stays open, for a second Restore too, and the toast at the top right says
+  "Tab restored to <space>. Click to view."; the next screenshot shows the tab selected at the top of Today in its
+  space, with the Library closed and no toast, as "Click to view" says (it stays 4.85 s on its own). `strings` on the
+  binary: "Tab restored to " and ". Click to view.", commented "Toast indicating that a tab was unarchived and put
+  back in a space, with a prompt to view it", and a second comment without the prompt, whose caller wasn't seen;
+  the toast names include `tabUnarchived` and `listUnarchived` ("Folder restored to "). Cra: CraCore
+  `TabRestoredToast`, scenario library-restore-stays.
 
 ## Command bar (ARC_CommandBar.bundle + strings + StorableCommandBarAdditionalRanking.json)
 - [O live] ⌘T (9 Nov 2026, Arc 1.172.1 offline copy, 1x sRGB captures + AX, PR #268): panel 766 wide, radius
@@ -197,6 +205,13 @@ Legend: [O] observed in shipped artifact or data file, [I] inference, [U] unknow
   a `hoveredColor` (asset `CommandBarRowHoverBackgroundColor`) beside the selection colour, so hover in Arc's bar
   is its own fill and not the selection. Cra's hover selects the row, and since #382 only after the pointer moves
   from where it was when the rows last changed (CraCore `HoverGate`). Not done: Arc's separate hover fill.
+- [O capture] "Focus on <space>" (28 Nov 2026, Arc 1.176.0, the 2x capture on PR #911, measured by pixel): a
+  space's row is the arrow tile (24 pt, 10 pt in, white with the arrow in the row's colour when selected), "Focus on"
+  where a title starts, then the space in a pill 10 pt after it: 24 pt tall, centred, the tiles' corners (4 pt
+  continuous), white at 13 % over the selected row (#AD789B over #A1638C); the space's icon (11 × 10 pt) 6.5 pt in,
+  its name 10 pt after the icon in the title's font, 9 pt to the pill's end ("FINANCE": 91 pt). Nothing at the row's
+  end. The binary's string is "Focus on <space>". Cra: CommandBarSpaceRow (the emoji stands in for Arc's icon); the
+  unselected pill's fill was not seen.
 
 ## Key bindings (StorableKeyBindings.json + strings)
 - [O] Action = {identifier, name}; binding = {keyEquivalent, deviceIndependentModifierFlags}, priority, typeTravelTriggers;
@@ -532,7 +547,13 @@ No decompiler, so property names and types are observed; the algorithms are infe
   `onDidBegin/EndSplitViewInteractivePaneEditingWith(.dragAndDrop)`.
 - [O] Sidebar side: dragging a tab over another tab's left/right half (`SidebarDropTargetRegion = left|right`,
   `TabSplitViewPosition = left|right`) shows `SplitDragPreviewView` (title, favicon, "tab info" and "empty"
-  background containers) after `splitDropTargetDelaySatisfied`; dropping makes a split item. Flags:
+  background containers) after `splitDropTargetDelaySatisfied`; dropping makes a split item. #942: the wait is
+  "1-2 seconds" by the reporter (his recording never holds long enough to show it), and the row's halves
+  reorder until then. [M] #1125's Arc recording (3 Dec 2026, read frame by frame at 60 fps): the preview starts
+  13 frames (about 0.22 s) after the insertion line goes, as the pointer leaves the row's top quarter for its
+  middle; the same count on the reporter's Cra clip reads about 1 s, Cra's old wait. Cra takes 0.2 s
+  (SidebarSplitHold). The same recording: Arc's dragged row keeps the
+  row's size (title 317 px against 317) where Cra's shrank to 83 %: AppKit shrinks a drag's `.icon` image component to 200 pt once the pointer leaves its source view (SidebarDragImage). Flags:
   `drag-to-combine-tabs-into-split-enabled`, `sidebar-drag-to-split-preview-ui-enabled`, `win-drag-to-split-enabled`.
   Onboarding copy: "Drag a tab from your sidebar into the middle of the screen to create a Split View."
 
@@ -860,6 +881,18 @@ follows the scroll deltas (direction from `isDirectionInvertedFromDevice`), the 
 the resting point with UIKit's 0.998/ms deceleration, the nearest corner of that screen's visible frame (10 pt
 in) is the target, and a critically damped spring (response 0.4 s) flies it there from the fingers' speed.
 AppKit's momentum events are ignored; a plain wheel moves nothing. `cra.log`: `pip: swipe to <corner> at N pt/s`.
+Swipe and keys measured on Arc 1.174.3 (29 Nov 2026, GitHub #886; Victor's Arc, a 60 s file:// video in a Little
+Arc, PiP opened by a posted key, HID click on the window, HID keys, phased scroll events posted at the window):
+- [O] Moved with two fingers and let go with them still, the window stays where they left it: (10, 821) → (210, 701)
+  → (270, 671) top-left coordinates, mid-screen. A fast move whose lift brought no momentum also stayed (10, 623).
+  Pushed past an edge it stops 10 pt inside the visible frame (1209 on a 1728 pt screen; 43 = menu bar + 10).
+- [O] A flick (scroll momentum begins as the fingers lift) throws it into a corner: with momentum after the lift it
+  went to the bottom-left corner, not where its speed would have carried it. The corner throw above holds only then.
+- [O] Clicked, the window becomes key (AXSystemDialog, also with Arc already in front). Space then plays or pauses,
+  → skips ahead and ← back 15 s (39.7 → 54.4 within 0.3 s), as its skip buttons; Chromium's own window would move 10.
+Cra (#886): the lift settles the window where the fingers left it (`PictureInPictureThrow.rest`), and a momentum
+scroll beginning within 0.1 s of the lift (`isFlick`) throws it as before. `cra.log`: `pip: swipe let go at x,y`.
+The keys came with PR #969.
 Over another app's full-screen Space (6 Nov, GitHub #206):
 - [O static] Arc's `PictureInPicture.PIPWindowController` subclasses `ARCUI.MovableWindowController`, and
   `ARCUI.MovableWindow` subclasses `NSPanel` (`otool -ov`, Arc 1.171). Its AXSystemDialog subrole (above) means
@@ -1182,10 +1215,30 @@ Duplicate pressed over AX, StorableSidebar.json read after each.
   puts them back (ToggleRowClick). Export … into Folder deletes the space afterwards
   (`completeDeleteSpace`, "Space turned into folder"). Delete alert: "Delete your <name> Space?" / "This will
   archive all the tabs and folders inside it."
+- [O] Arc 1.176.0, 2x captures, 30 Nov 2026: a right-click under the sidebar's rows (the TEST space, header
+  shown, many spaces) opens the same menu, row for row. Its Rename Space… opens a dialog over the dimmed window
+  instead of the header's field: `Rename “TEST”`, no icon and no message, the name selected in the field, Cancel
+  `ESC` and a blue Rename `↩`. The card is 450 × 221 pt; the title's caps start 59 pt down, the field (375 ×
+  36.5 pt) 99.5 pt down, the buttons (109 and 108.5 pt wide, 8 pt apart, ending 27 pt from the card's right
+  edge) 21.5 pt under the field, and 27.5 pt of card is left under them. Change Space Icon… opens the icon
+  popover at the header's icon, Edit Theme Color… the floating editor, Manage Spaces… the Library's Spaces page.
+  Not captured: Rename Space… from the header's own menu in 1.176, and Arc's menu while the header is hidden.
+  Cra (SpaceMenu, SpaceRenameDialog): the list's menu is the header's; Rename Space… there, from the top bar, the
+  dock, the Library and Spaces ▸ Rename Space opens that dialog; the header's own menu renames in place.
+- [O] Arc 1.176.0, 30 Nov 2026: a card's ••• on the Library's Spaces page opens the same menu without Manage
+  Spaces… and its separator: … Share Space…, Export “TEST” into Folder ▸ | Delete Space.
+  Cra (SpaceMenuLayout, origin `.library`): the cards leave it out too; the header's, the list's, the top bar's
+  and the dock's menus keep it.
 - [O] Change Space Icon…: an NSPopover (298 × 298 window, 272 pt content) under the icon, arrow up: Emoji | Icon
   segmented (105 × 23) and a trash button; a 254 × 27 search field; an 8-wide grid on a 31 pt pitch opening on
   the current emoji's row, the current emoji on a 27.5 pt tile; a hairline and 8 category glyphs. The Icon tab
   has no search: 56 white glyphs, 7 rows of 8, a 29 pt hover tile.
+- [O live, by hand] Arc 1.176.0, 1 Dec 2026, the picker open: with the search field empty, one press of Esc closes the
+  picker. With text in the search field, the first Esc clears the text and the picker stays; the second Esc closes it.
+  Cra (IconPickerEscape) does the same in every icon picker: a space's, a split's, a tab's and a folder's (which has
+  no search field and closes on the first Esc, as do the Icon and Image tabs). NSPopover leaves the browser window key
+  under a popover that hangs from it, so Cra takes that Esc in an event monitor (IconPickerEscapeView) before the
+  browser window does.
 - [O] Set Profile ▸ New Profile…: Arc's own 450 × 426 dialog (#161C2F, ~24 pt corners) centred on the window,
   which dims to about (25,25,25) at 65%: profile glyph, "Create a new Profile" (17.5 pt), the "Profiles make
   your Spaces truly separate…" copy (14 pt, 18 pt lines), "What do you want to call this Profile?", a 49 pt
@@ -1242,10 +1295,23 @@ javascript` to scroll), window captures by id (Display P3, 2x), the bar read at 
   Page.captureScreenshot at load end (ToolbarSampler); a page that loaded behind is read when shown. The
   engines no longer report theme-color. Peek's bar is read the same way (Arc's Peek not measured).
 
+### Command bar: Pin to a folder (Arc 1.174.3, live, 1 Dec 2026, #1040)
+Offline Arc (fake home, a copy of a real two-space sidebar with nested folders, network denied), the bar opened with
+File ▸ Open Command Bar on an open tab, its field set over AX, the `commandBarSuggestions` rows read over AX.
+- [O live] Typing a folder's name lists, for every folder in every space (nested ones too, and another space's while in
+  this one): "Open <Space> / <path> /" + name (a `move` glyph; reveals it) and "Pin to <Space> / <path> /" + name, e.g.
+  "Pin to JYSK / Blandet / Release", "Pin to Victor / Tourr / Mulige links" from JYSK. The same "Pin to" on a pinned tab
+  and on a favorite. Typing the parent's name ("Blandet") lists only that folder, not the ones inside it.
+- [O live] Pin to a folder in the other space: the tab went last into that folder, and the window went to that space
+  with the tab still open.
+- Cra: FolderMoveTarget (CraCore) lists the targets with their paths; SuggestionEngine's "Pin to" rows match a word
+  of the folder's own name; SidebarStore.moveTabToFolder moves the tab (or its split) and follows. Scenario
+  command-bar-pin-to-folder.
+
 ### One space (Arc 1.171, static)
 - [O strings] Defaults key `showSpaceHeaderOnSingleUnnamedSpaces` (+ `…DidChange` action); the space context
   menu has "Show Space Header" / "Hide Space Header" ("Menu item to toggle space header visibility").
-  Cra: Hide Space Header on the header's menu with one space, Show Space Header on the list's menu, and
+  Cra: Hide Space Header on the space menu with one space, Show Space Header in its place while hidden, and
   Settings ▸ Tabs ▸ "Show the space header with only one space"; hidden also drops the dock's lone icon.
 - [O] One-space Arc, run live 31 Oct without risking sync: `CFFIXED_USER_HOME=<fake home>` with a trimmed
   StorableSidebar.json (one untitled space, nothing pinned) plus the Storable{AuthState,FeatureFlags,
@@ -1282,6 +1348,14 @@ javascript` to scroll), window captures by id (Display P3, 2x), the bar read at 
 - [O] No hover state on the card or the ×. A tab dragged over it: the line turns solid, the fill lightens
   (white ~0.32 on the light theme), everything inside drops to 50%. A drop puts the tab in as the first tile; the
   × hides the card. Both change the layout in one frame (60 fps recording), no slide.
+- [O] After the × hid the card, a tab dragged up to the space's name brings the card back under the pointer, and a
+  drop on it adds the favorite; a drop anywhere else hides the card again (screen recording, 2 fps). Cra:
+  FavoritesEmptyCardDrop.
+- [O] Under that drag, dark theme, 2x captures (2 Dec 2026): the × hides, and a 1 pt edge in the star's colour runs
+  just inside the dashed line, ~0.2 at the top to ~0.85 at the bottom (the GIF of the card at rest shows it too). The
+  line is white ~0.3 in both states. Over the card the line turns solid, the fill goes ~2/255 darker, and the dragged
+  row becomes a 47 pt tile under the pointer: 13 pt corners, white ~0.47, a 2 pt rim of white ~0.77, the 16 pt icon
+  ~10% darker, no shadow. Cra: FavoritesEmptyCardDrop.Look, FavoritesEmptyCard.tile.
 - [O] A multi-tab selection's menu has no Add to Favorites (Copy Links, Share 2 Items…, Change Icon…, Mute, Open
   in Split View, Duplicate, Move to, New Folder with 2 Items, Archive Tabs…). Issue #356's screenshot of two
   Today tabs, in sections: Open in Split View, Duplicate | Copy URLs ⇧⌘C, Share 2 Items… | Move to ›, New Folder
@@ -1652,6 +1726,25 @@ carries `history.length`.
   puts the pages back; the tab's saved back list (PageHistory, #273) opens with it because it ends on that page.
   In memory only: a relaunch forgets closed pinned tabs.
 
+### Where Restore Last Closed Tab and View Archive put a Today tab (Arc 1.176.0, 29 Nov 2026)
+Arc 1.176.0 driven by hand, one space with five Today tabs, each step read from a screenshot of the sidebar.
+- [O live, by hand, screenshots] Today A, B, C, D, E from the top. C closed, E dragged to the top (E, A, B, D), then
+  ⇧⌘T (Restore Last Closed Tab): E, A, C, B, D. The tab comes back at its old index in Today (third), not between
+  the tabs it was closed from (B and D) and not at the top.
+- [O live, by hand, screenshots] Today B, A, C, D, E. A (second from the top) closed, then restored with the restore
+  button on its row in View Archive: A, B, C, D, E. A tab restored from the archive goes to the top of Today, not
+  back to its index.
+- [O live, by hand, screenshots] Today A, B, C, D, E. C closed, a new tab opened with ⌘T at the top (N, A, B, D, E),
+  then ⇧⌘T: N, A, C, B, D, E. The old index counts from the top of Today, not from the bottom.
+- [U] Not measured: a pinned tab, a tab in a folder, and the command bar's archive rows. The tester's right-click menu
+  in Arc 1.176.0 showed no "Remove Pin" row, so ⇧⌘T after one was not compared. Cra's Pinned follows the Today rule
+  by choice.
+- Cra: SidebarStore.archiveOne records the tab's index in its folder, or right in Today or Pinned (sourceIndex), and
+  ⇧⌘T (reopenLastClosed) puts it back there, or at the end of a list that got shorter. The Library's restore and the
+  command bar's archive rows put a Today tab at the top of Today, as View Archive does, and a pinned tab at the end of
+  Pinned, as Cra did before. A tab in a folder goes back to its place in the folder on every path; one whose folder
+  or space is gone goes to the top of Today or the end of Pinned.
+
 ### Pressing a sidebar row (Arc 1.172.1, 11 Nov 2026, static: method lists and disassembly)
 
 - [O] Rows: `SidebarBouncyClickCell.performBounceAnimation(isPressedIn:)` on `SelectableCellView` (tabs, splits,
@@ -1664,7 +1757,8 @@ carries `history.length`.
   tab on the press. 250 ms into a held press the window's title is already the pressed tab's, and a press that
   becomes a drag has switched as well. A ⌘-press changes nothing until the release.
 - Cra: CraCore SidebarRowPress (`selectsOnPress`: a plain single press on a tab row), `NSView.springPress`.
-  Picks, renames and a pinned tab's icon away from home act on the release.
+  Picks, renames, a pinned tab's icon away from home and a press on one of several picks (so a drag moves
+  them all) act on the release.
 
 ### Backdrop-layer blur for light vibrant themes (25 Oct 2026, final)
 
@@ -1988,6 +2082,8 @@ search results) or cosmetic ad slots; requests from service workers and extensio
 - [O] Window buttons: Dia's `Window.PlatformWindow` overrides only key/main bookkeeping, `styleMask` (pass-through)
   and `_usesCustomDrawing` (returns NO); no active-appearance override. Cra keeps its buttons coloured while
   inactive by overriding AppKit's private `_hasActiveAppearanceForStandardWindowButton:` (checked on a test window).
+  macOS 26's glass buttons, which Cra gets since it records SDK 27.2 (#876), ignore that hook and ask the window's
+  `_hasActiveAppearanceIgnoringKeyFocus`, so `CraWindow` answers that too, except to `ActiveAppearanceProbe` (#1107).
 
 ## Arc Settings window (Arc 1.172.2 build 90755, 11 and 12 Nov 2026)
 
@@ -2673,12 +2769,26 @@ Library button's hover list (downloads) and its click (the archive) showed diffe
   the 417 pt Library and Arc never has to shrink it. Cra's window goes down to 640 pt: below 926 its Library gives
   way so the page keeps 509, down to 320 pt (a 207 pt list), and follows the window while it resizes (franvz9, #302).
 - [U] Whether Arc lets the Library's edge be dragged (not tried; Cra keeps it fixed). The open animation's exact curve.
+- Esc (`LibraryCloseSource.escape`) leaves the Library in Arc, tried live on Spaces and the other pages.
+- [O] Arc 1.175.0, 3 Dec 2026 (Blank Window, Library on Boosts, a localhost page counting the Esc presses it gets):
+  with the page beside the Library holding the keys, Esc goes to the page and the Library stays open, also when the
+  page doesn't cancel it (no `preventDefault`). A click on the page beside the Library doesn't close it either.
+  [U] Whether Esc in the search field with text in it clears the text first.
+- Cra (Esc): Esc leaves the Library on every page as the back arrow does (`LibraryEscape` in CraCore). It reached only
+  the Library's own views (`LibraryView.cancelOperation`, the search field), so once the Spaces page had hidden the
+  search field, AppKit gave the keys to the window and Esc did nothing there or on the pages picked after it.
+  `CraWindow.cancelOperation` now takes an Esc nothing in the window used. With the page holding the keys the page
+  keeps Esc and the Library stays, as in Arc. A rename, a field being edited, an Easel canvas, a menu, a popover, a sheet
+  and a dialog keep theirs; ⇧⎋ and a held key's repeats don't leave. The search field leaves at once, text or not.
+  Scenario library-escape-closes.
 - Cra: `LibraryView` in the sidebar (Downloads and Archived Tabs; Cra has no Media, Easels, Spaces or Boosts pages),
   `SidebarUIState.libraryPage` per window, `MainWindowController.showLibrary/closeLibrary`. The Library button and
   ⇧⌘L toggle it on the last page, ⇧⌘J opens Downloads, "View Archive" opens Archived Tabs, Esc and the back arrow
   leave. Opening it from a hidden sidebar shows the sidebar until it closes. Unlike Arc's quick slide-and-fade, the
   button and ⇧⌘L slide the Library in and out on the swipe's spring when the sidebar is docked (Victor, 2 Nov 2026;
   see "Swiping into the Library" below); a second press mid-slide turns it around at its current speed.
+  The gift button at x 73 (`LibraryRailTile.giftFrame`) opens Settings' Share Cra with a Friend sheet on the window
+  (`MainWindowController.showShareCra`, scenario library-gift).
 
 ## A tab open in two windows (Arc 1.170, 27 Oct 2026, Swift metadata)
 
@@ -2870,8 +2980,9 @@ Request from a Cra user (DM, 31 Oct): "the split tabs being pinned, I also need 
   (white ~85 %) and age 11 pt (white ~55 %) from x 36. Always dark, whatever the space theme: a blur that lets
   ~12 % of the backdrop through (23/23/23 over a dark page, 45/44/36 over a light yellow one) — a page icon
   under it did not show through.
-- Cra: `UI/Sidebar/FolderPreview.swift` (a child panel, since pages are CEF child windows; hudWindow dark +
-  rgb 17 @ 77 % over it), hooked from `SpaceListView.hoverAt`, Settings ▸ Tabs "Preview a folder’s tabs when
+- Cra: `UI/Sidebar/FolderPreview.swift` (a child panel, since pages are CEF child windows; in Dark, hudWindow +
+  rgb 17 @ 77 % over it, as Arc; in Light, Cra's own choice since #1145 (3 Dec 2026): the light palette of the Live
+  Calendar and Mail cards, `FolderPreviewColors`), hooked from `SpaceListView.hoverAt`, Settings ▸ Tabs "Preview a folder’s tabs when
   hovering over it" (`AppSettings.folderPreviews`), a floating sidebar stays out while it is up, and
   `cra://debug?folderPreview=<folder id>` opens it for screenshots. Text widths, baselines, hairline and
   magnifier match Arc's to the pixel at 2x. Left as Cra's choice: typing or arrowing keeps it open after the
@@ -3347,6 +3458,18 @@ curves fitted per frame. "p" = Library reveal progress, 0 = space, 1 = Library o
   the selected row, favourites card and traffic-light positions]. The traffic lights travel with that content and
   are gone mid-swipe; they reappear on the Library. No window tint/background change: the Library sits on the
   space's own theme.
+- [O, #942, the reporter's recording of Arc 1.17x, 30 Nov 2026] Read again frame by frame from the Library's grid
+  edge (p) and the rows' pitch: scale 0.987 / 0.981 / 0.974 / 0.966 at p 0.13 / 0.19 / 0.27 / 0.34 (1 − 0.1 p within
+  0.003), the fixed point ~385 pt across and mid-height; the rows' ink summed over a fixed strip (blur-proof) gives
+  opacity 0.91 / 0.84 / 0.69 / 0.45 at p 0.10 / 0.13 / 0.21 / 0.34, i.e. 1 − 1.9 (p − 0.05). The Library covers the
+  content (the grid hides the rows' text where they overlap). No trackpad tick during the gesture (the reporter).
+  Cra: `LibrarySwipe.contentScale` / `contentAlpha` / `contentAnchor` (anchor at the Library's width), the tab list
+  clipped at the Library's edge (SidebarView.recede); before, the tab list slid beside the Library as the next page.
+- [O, #942, the reporter's second recording] Past the Library (rubber band) the rail flexes: 48 pt of overscroll
+  moved the Media label, the grid and the rail panel's right edge 48 pt, and its left edge none (the panel's
+  gradient stretches). Cra: `LibrarySwipe.railStretch`, the rail's wash reaching back to the column's edge.
+- [O, #942] An incognito window swipes into its Library too, and that Library has Media, Downloads and Easels only
+  (the reporter). Cra: `LibrarySwipe.pages(incognito:blank:)`, `LibraryPage.offered(incognito:)`.
 - [O] Commit, slow release (no velocity): p > 0.5. 412 px (p 0.494) snaps back, 424 px (0.508) opens; the same 0.5
   on the way out (400 px stays, 440 px leaves); toward a 1044 pt Spaces page 400 px stays, 460 px opens.
 - [O] Commit with velocity, 417 pt Library: any release still moving opens it: 80 px at ~200 px/s, 30 px at
@@ -3548,6 +3671,13 @@ was frontmost, 1x region captures and 100 fps recordings; test tabs archived aft
   notes found). Cra copied this until GitHub #213 (6 Nov 2026): a click on a closed folder now always opens it,
   peek or not (FolderPeek.clickOpens), since Arc's way left the rest of the folder out of reach while one of its
   tabs was open. Closing it still keeps the open tab in sight.
+- [O] Re-checked on Arc 1.174.3 (30 Nov 2026, a Discord report said Arc keeps every open tab of a closed folder in
+  sight): offline Arc on a fake home, a pinned folder of five local pages, real clicks. Open the folder, click
+  Page 1, 2 and 3 (each loads and shows), click the folder: only Page 3, the selected tab, stays listed, under the
+  dotted glyph; Pages 1 and 2 hide though still open. StorableWindows.json: `[folder, {"peeked": {"_0": [Page 3]}}]`.
+  Two more clicks on the folder kept it closed with Page 3 listed (the pre-#213 behaviour above). Arc doesn't dim
+  pinned tabs that aren't loaded either: all five rows looked the same. Cra matches (FolderPeekTests
+  `closingAFolderKeepsOnlyTheOpenTab`).
 
 ## Secure DNS (Arc 1.171, 2 Nov 2026, issue #110, live net log)
 - [O] Arc leaves Chromium's default. Victor's Arc `Local State` has no `dns_over_https` key, and a net log of Arc
@@ -3892,6 +4022,18 @@ properties {URL:…}`) on a local server that answers after 40 s; window capture
   swatch jumped to a light colour and + on black added white. Pinned by `dragKeepsTheColoursBrightness`,
   `emptyPadAndGreysOnTheDrag` and `plusIsOffOnGreys`.
 
+## The theme editor's entrance and blur (#942, the reporter's screenshot and recording, 30 Nov 2026)
+- [O] Opened from the space's menu over a hidden sidebar, the card grows and fades in together: its height 25 %, 46 %,
+  60 %, 73 %, 88 %, 95 %, 97 %, 101 % of its own on the first eight frames (~23 ms apart), peaking at 101.6 % and at
+  rest by ~0.45 s; the darkening it puts over the page beside the point it grows from 0.29, 0.44, 0.61, 0.74, 0.85,
+  0.91, 0.96, 1 on the same frames. Fit: one spring from nothing, response 0.34 s, damping fraction 0.78 (size within
+  1 %; one from a fifth of its size fits the size as well but not the fade). The fixed point: 1.5 pt from the panel's
+  leading edge, 328 pt down, where the pointer had clicked the menu row (332–340).
+- [O] The card shows the page behind it blurred: averaged over patches of the pad it reads 38 + 0.3 × the page under
+  it (GitHub's dark page, 15 → 41–46 below the pad).
+- Cra: `ThemeEditorReveal` (the spring, the anchor at the click's height) and `ThemeEditorCard` (the theme at 0.42
+  over the HUD material, 27 + 0.52 × backdrop, leaves Arc's 0.3), scenario `theme-editor-reveal`.
+
 ## The theme editor's presets and commit (Arc 1.171, 4 Nov 2026, issue #170, asset catalog + strings)
 - [O static] The swatches are named colours in `ARCClients_BaseAssets.bundle`'s Assets.car (`assetutil --info`),
   four groups of nine: ColorPickerBrand1–9, Drab1–9, Pastel1–9, Greyscale1–9, defined in sRGB, extended linear
@@ -3920,11 +4062,11 @@ properties {URL:…}`) on a local server that answers after 40 s; window capture
   turn isn't one fixed angle in HSB, OKLCH or Lab, so Cra keeps Arc's values (SpaceColorPresets.brandPairs).
 - Cra: SpaceColorPresets (CraCore) holds the colours and pages; a pair is the colour and its complement
   (SpaceColorWheel.complement). One colour is saved as Arc's one-dot `single` theme (SpaceTheme.solid, on the side
-  the colour suits); two or three as before. The Edit Space sheet shows the same card as Edit Theme Color…, and
-  the list's right-click menu starts with Change Space Icon…, Rename Space…, Edit Theme Color… like the header's.
-  Both preview every change without writing it (SidebarStore.previewTheme). Edit Theme Color… writes it when it
-  closes (Escape, a click elsewhere, the app deactivating), as Arc does; the sheet writes it on Save and puts the
-  stored theme back on Cancel.
+  the colour suits); two or three as before. The Edit Space sheet showed the same card as Edit Theme Color…, and
+  the list's right-click menu started with Change Space Icon…, Rename Space…, Edit Theme Color… like the header's
+  (since 30 Nov 2026 it is the header's menu, and only a new space in an incognito or Blank Window has the sheet).
+  Edit Theme Color… previews every change without writing it (SidebarStore.previewTheme) and writes it when it
+  closes (Escape, a click elsewhere, the app deactivating), as Arc does.
 
 ## The theme editor's two wheels (Arc 1.174, 20 Nov 2026, issue #632, offline Arc)
 - [O strings] The saved theme's `wheel` is `analogous` or `complimentary` (Arc's spelling), next to `baseColors`
@@ -4377,6 +4519,10 @@ Apple Intelligence is on, so it's free and nothing leaves the Mac).
   TidyButton + SquiggleLayer + BroomGlyph (Cra's own drawing of the broom), GroupHeaderRowView. ⌘Z undoes the
   last tidy until a tab closes or a header is used. Measured on Cra: amplitude 2.97 pt, +0.52 rad a frame,
   ramps 0.38 s.
+- Cra (Discord, EPIC Cy, 1 Dec 2026): a link from a tab in a group (⌘-click, middle click, target=_blank) opens in
+  that group where new tabs go, its top, while "Open background tabs below the current tab" is off; it went to the top
+  of Today before, out of the group. Arc opens a link's tab right below its source (#532), so it stays in the group
+  there too. `LinkTabPlacement.inTabGroup`, scenario `tidy-group-links`.
 - [?] Not seen: Arc's real grouping (the server is gone), what Arc does with a model answer naming an existing
   group, whether a header can be dragged, and the arrow Arc sometimes draws before "Clear" (offline copy).
 - [O static, Arc 1.173.1, 16 Nov 2026, `strings` on the arm64 binary] Next to `createUnpinnedTabGroups()` sit the
@@ -4754,6 +4900,32 @@ Sidebar sampled 5 pt in, 6 × 6 px means.
   `company.thebrowser.Browser` defaults exported first and imported back (View ▸ Appearance writes `appearance` =
   `NSAppearanceNameDarkAqua` there).
 
+## An active window's one-colour sidebar on macOS Dark (Arc 1.174, 28 Nov 2026, #876, offline Arc on a fake home)
+
+Same rig as above (macOS 26 on Dark, Arc's View ▸ Appearance on Automatic, no `appearance` key), but the window active, with a
+borderless white window behind it that turns black on a signal (`backdrop.swift`), and `screencapture -R` of the window's
+area on the built-in 2x display. A `-l` capture of the window doesn't do here: it read the same flat value over white and
+black, the CABackdropLayer's substitute colour, not the blur. Sidebar sampled 148 pt in, 60 × 60 pt means, where no row
+sits.
+
+| Theme (content dark) | over black | over white | material under the colour |
+|---|---|---|---|
+| black at 1.0 (α 0.742) | 9 | 32 | 35 → 124 |
+| #26456B at 1.0 | 42/60/86 | 66/83/110 | about 37 → 128 (P3 capture) |
+| black at 0.5 (α 0.465) | 18 | 68 | 34 → 127 |
+
+- [O] Active on macOS Dark, a one-colour space sits at `solidAlpha(intensity)` over about 35 + 0.35 · backdrop, a
+  little darker than the dark gradient's 40 + 0.35 · backdrop (20 Nov); within 2/255 of every neutral reading. The 17 Nov 63 + 0.529 · backdrop
+  (View ▸ Appearance ▸ Dark) was then most likely macOS on Light, as with the inactive 207 above.
+- [O] Arc's sidebar never goes opaque: at full intensity a white backdrop shows 23/255 brighter than a black one, at 0.5
+  50/255. A reporter on #876 expected the top of the slider to be solid with Translucent sidebar off; it isn't in Arc.
+- Cra (#876): `SidebarBackdrop.resolve` takes `solidActiveDarkOneColour` (dim 0.5955, lift 0.137) for an active
+  one-colour space while macOS shows Dark; `solidActive` with macOS on Light, `solidActiveLight` under the light material. Pinned by
+  `activeOneColourOnMacOSDarkUsesTheDarkMaterial` and `theme-inactive-ground` (`ground=blur:<over black>/<over white>`).
+  Captured the same way: Cra before 19 / 51 (black at 1), 52/69/95 / 84/101/127 (navy), 39 / 105 (black at 0.5); with
+  the dark gradient's material 11 / 33, 45/61/87 / 66/84/109, 24 / 68; with `solidActiveDarkOneColour` 10 / 32,
+  43/60/86 / 65/82/108, 20 / 66 (Arc 9 / 32, 42/60/86 / 66/83/110, 18 / 68).
+
 ## Theme editor hover, tab-on-tab drops, Download location (Arc 1.171, static, 5 Nov 2026, #189–#191)
 Read from the arm64 slice's Swift field metadata (`__swift5_fieldmd`, case and field names only; no numbers).
 - [O metadata] SpaceStyleEditor module: `ColorPillButtonStyle { colorSet, _isHovered, addComplimentary }` (the preset
@@ -4889,6 +5061,38 @@ Read from the arm64 slice's Swift field metadata (`__swift5_fieldmd`, case and f
 - Cra (#224, STRENCH0): `AppDialog` + `DialogPanel` (a real sheet via beginSheet) replace NSAlert and the
   borderless DialogOverlayWindow; checked against these captures on the same display, within ~1 pt and a few
   levels of colour. Arc's quit capture was taken with its command bar open; that doesn't change the sheet.
+- [O] Light mode (#990, 30 Nov 2026, the reporter's 2x capture of Arc's Quit sheet with the Mac in Light mode): the sheet is
+  light, so the 7 Nov captures were Dark mode only. Card #FAFBFF (= `PopoverBackground`'s light value, whose dark value is
+  the dark card's #161C2F, in ARCUI and ARCClients_BaseAssets), title #191B1F, button titles #171717; Cancel and "Quit,
+  and don't ask again" #FFFFFF with a 1 pt #DBDBDB edge and a 1.5 pt #E2E2E2 lip; ESC key #E5E5E5, letters #727272; Quit
+  unchanged (#3239FB, key #464DFB edged #6B71FE) on a #3438B2 lip. Cra: `DialogPalette` (CraCore) for the app's appearance
+  on AppDialog's sheets; body text, disabled buttons, Delete's lip, the name field and the older sheet's checkbox are
+  derived there (no capture). The profile dialogs and Edit Pinned URL stay dark until measured.
+
+## Extension install dialog (Arc 1.176.0 and Dia, 30 Nov 2026, #998, 2x screenshots of each, Dark mode)
+- [O] Arc asks in its own Dialogs card, not Chromium's prompt: "Add the “Snake” extension to Arc?", then "This extension
+  requires no special permissions.", Cancel `ESC` and a blue Add Extension `↩`. Sheet 450 × 243 pt edge to edge, card
+  #161C2F, the same buttons as Quit (Cancel #302F60, 109 pt; Add Extension 146 pt, ending 26.5 pt from the card's edge).
+  Below, distances are from the sheet's outer edge; the card's own edge, which the Quit entry above measures from, is 1 pt in.
+- [O] Over the title, a row: Arc's app icon with its art 62 pt across from 38 pt in and 38 pt down (Quit's art is 50.5 pt),
+  a left arrow 25.5 × 20.5 pt with a ~2.25 pt round stroke in #575B6B (the title ink at 28 % over the card) 18.5 pt to its
+  right, then the extension's icon (Snake's art 47 pt, as a 62 pt square shows a Chrome 128 px icon's middle 96 px), all
+  centred on one line. Title caps 120 pt down, the line's caps 149 pt, buttons from 178.5 pt. Sizes are read off a
+  screenshot, to about half a point.
+- [O] Dia (its install sheet for Claude, 2x capture): "Add “Claude” to Dia?", then "It can:" and the permissions as
+  bullets in a box 12 pt under the title's baseline: fill #272727 on the #1C1C1C card (5 % white), ~8 pt corners, ~13 pt
+  text on a 20 pt pitch, the heading 11 pt in with its caps 12.5 pt down, the bullets 18.5 pt in and their text 27 pt,
+  the last line's descenders 7.5 pt above the box's bottom, the buttons 24.5 pt under it.
+- [U] Arc's install sheet with permissions (Snake asks for none), Light mode, and how long Arc keeps Add Extension off.
+- Cra (#998, part one): Victor picked Arc's sheet with Dia's box ("Please do a match of both"). `ExtensionInstallAsk` and
+  `ExtensionInstallDialogText` (CraCore) hold the prompt and its words, `ExtensionInstallPrompts` shows it on
+  `AppDialog` (`.extensionInstall` icon row, `DialogListBox`), Add Extension off for Chromium's 0.5 s. Drawn in a release
+  build (`cra://debug?snapshot=`): the sheet's size, the title, the line and the buttons' rows within half a point of Arc's,
+  the icon row within one point, Add Extension 2.5 pt wider than Arc's (the shared `DialogButton`); the box matches Dia's
+  figures within half a point. The engine doesn't hand Swift its prompt yet, so Chromium's own prompt still shows;
+  `cra://debug?extensionInstallAsk=` draws Cra's.
+- Cra (#998, part two): an engine with `cra-extension-install-prompt.patch` hands Chromium's prompt to the page's window
+  (docs/chromium-engine.md, 30 Nov 2026), and the same sheet asks it with Chromium's own delay before Add Extension.
 
 ## A tab dropped on a folder (Arc 1.172.1, 9 Nov 2026, #266, offline Arc on a fake home, real HID drag, AX + saved sidebar)
 - [O] Setup: one space, a closed pinned folder holding Alpha, Bravo, Charlie, Today tabs Xray and Delta, none open. A real
@@ -5148,9 +5352,14 @@ screen on a click.
   6 pt from the field's top, the line at 23 pt); the tab list starts 2 pt under it.
 - [?] Not observed: the URL line's pixels, hover and narrow title; the translated state and the toasts (offline Arc
   fails with a network error and shows nothing); Options' anchor; light mode.
+- [M] #942's screenshots (Arc 1.17x, lemonde.fr, dark mode, 1x, by pixel): the field stays 36 pt with the line; the
+  address's baseline 14 pt from its top in the secondary ink (173 on 51: 60 %), the line's at 30 pt in 80 % ink
+  (214 on 51), underlined 1 pt under the baseline on hover only, same ink. A translated page's line says
+  "Translated"; its popover says "Translated from French." with Options and "Use Original". Options' menu is the one
+  measured above. The page menu (jd.com): Back, Forward, Reload | Save As…, Print…, Cast…, Translate to English.
 - Cra: PageTranslation (CraCore) on the state Chromium sends as "Cra.translate" and the Cra.getTranslateState /
   translatePage / revertTranslation / neverTranslateSite methods (translate-ui.patch, freezing-vote.patch);
-  ToolbarComposition's `.translate`; TranslatePopover; SidebarURLPill's line (the field 42 pt tall with it). SDK 26
+  ToolbarComposition's `.translate`; TranslatePopover; SidebarURLPill's line (the field 36 pt tall with it, TranslateURLLine, #942). SDK 26
   draws NSPopover as light glass, so the body is filled to Arc's material; the arrow stays the system's (full-size
   content clipped the body's edges). Chromium
   offers translation only with a Google API key (release builds' CRA_GOOGLE_API_KEY); dev builds show no button.
@@ -5718,3 +5927,44 @@ GET-only checks on hover; review state and the other actions remain out of scope
   (any row, behind "Haptic feedback when reordering tabs"). The ticks are counted for `cra://debug?reorder=…` and
   the `sidebar-reorder-haptics` scenario. Before this, only a tab offering to combine into a split ticked during
   the drag. The `.alignment` tick at drop stays.
+
+### A click on a sidebar tab from behind another app (Arc 1.174.3, 30 Nov 2026, offline copy, GitHub #1015)
+Offline Arc (fake home from scripts/perf/xbench/prep.sh with two pinned and three Today tabs on localhost pages), Finder
+brought to the front with `osascript`, then one real click (scripts/hid-click) on a sidebar row of Arc's window.
+- [O live] With Finder in front, a click on another tab's row brought Arc forward and left the open tab as it was: 6
+  clicks out of 6 (Today and pinned rows). With Arc in front, the same click switched at once. As for a page (#947),
+  the click that brings Arc forward only does that.
+- Cra (#1015): SidebarRowView ignores the click that brought Cra forward (PageFirstClick.broughtCraForward). macOS
+  makes Cra active before or after handing that click over, so Cra switched on most such clicks and not on others.
+### A tab dropped on a space's collapsed name (Arc 1.174.3, 30 Nov 2026, offline copy, GitHub #1014)
+Offline Arc as above: space "Measure" with pinned A, B and Today C, D, E; the pinned tabs collapsed by a click on the
+name, then a real drag of Today's D onto the name, captured at 2x while it hovered.
+- [O live] While the tab is over the name: a band the header's height (36 pt) across the whole sidebar, from the
+  window's edge to the sidebar's, square corners, lighter than the sidebar (light yellow theme: 203/192/162 →
+  227/216/182, P3 capture); the chevron shows, the ••• doesn't. Not the hover's rounded fill, which darkens a little
+  (197/186/153). Dark themes not measured.
+- [O live] Let go: D is pinned last (A, B, D), the section stays collapsed, and D, though open (the press opened it),
+  isn't listed under the name: Arc's collapsed section lists only its peeked row, set when a pinned tab comes on screen.
+- Cra (#1014): SpaceHeaderView takes the drop (CollapsedPinnedDrop, SidebarStore.pinDropped) and draws the band; the
+  open tab pinned by the drop isn't listed under the collapsed name until it comes on screen again, as in Arc.
+
+## Tabs a page opens, a cancelled quit, mail links (Arc 1.175.0, offline, 3 Dec 2026, #1106 #1090 #1103)
+Offline Arc (fake home with only the small Storable files, so Arc's first-run "Space 1"; sandbox with the network
+denied except localhost), a lab page at http://127.0.0.1 in Today between two other tabs, its links focused by the
+page and pressed with posted Return / ⇧⌘Return / ⌘Return, beacons to a local server, sidebar captures after each.
+- [O live] Every tab the page opened went below it, after the tabs it had opened before, in the order opened:
+  target=_blank (selected), window.open('', '') from a click (selected, `window.opener` set), ⇧⌘-click (selected),
+  ⌘-click (background). Going back to the page in between didn't restart the run. Cra (#1106):
+  LinkTabPlacement.popupSlots puts a tab in front below its source after its earlier links whatever "Open background
+  tabs below the current tab" says; ⌘-click and middle click follow that setting (off by default, Victor's #532 call).
+- [O live] ⌘Q with a page holding a typed draft (beforeunload): "Leave site? Changes that you made may not be saved."
+  Cancel / OK. Cancel kept Arc running; a second ⌘Q with no input in between asked again (beforeunload ran again),
+  and Arc ▸ Quit Arc a third time too; OK quit. Cra (#1090): the quit keeps Chrome's DevTools pipe and asks again.
+- [O live] navigator.registerProtocolHandler('mailto', '/compose?u=%s') from a click on the 127.0.0.1 page: no
+  card, nothing in the profile's `custom_handlers`. With a handler for mailto written into the profile's
+  Preferences before launch (kept by Arc), a mailto link still went to macOS: "“127.0.0.1” wants to open “Cra”"
+  (the Mac's mail app here), Open / Always open / Cancel, and the handler page was never asked for. The binary
+  holds the permission string "Make %@ your default mail app?" and Chrome's ProtocolHandlerRegistry, so an https
+  site (Gmail) wasn't tried. Cra (#1103, Victor's call, not Arc): Cra's card asks with or without a click
+  (patches/cra-link-handlers.patch), an allowed site gets the links (bridge LinkHandlerPage), and Settings ▸ Links ▸
+  Websites… lists them (LinkHandlerSites).

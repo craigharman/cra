@@ -43,6 +43,8 @@ final class PaneToolbarView: NSView {
         /// Pop-ups Chromium blocked on the page, not opened yet (#357): the blocked pop-ups button.
         var blockedPopups = 0
         var fill = NSColor.clear
+        /// The page's site refreshes ignoring the cache: ↻ has its second head (#942).
+        var reloadIgnoresCache = false
         var fg = NSColor.labelColor
         var fgDim = NSColor.secondaryLabelColor
         var placeholder = NSColor.tertiaryLabelColor
@@ -112,6 +114,10 @@ final class PaneToolbarView: NSView {
         placeholderLabel.stringValue = "Search or Enter URL…"
         urlButton.action = { [weak self] in self?.editURL() }
         urlButton.onCopy = { [weak self] in self?.copyURL() }
+        urlButton.onSiteControls = { [weak self] in
+            guard let self else { return }
+            if let pane = self.paneTabID { self.actions.paneExtensionsMenu(pane) } else { self.actions.showExtensionsMenu() }
+        }
         urlButton.menuProvider = { [weak self] in self?.addressMenu() }
         urlButton.onCommit = { [weak self] typed in
             guard let self else { return }
@@ -198,6 +204,7 @@ final class PaneToolbarView: NSView {
         } else if let item, let t = item.tab {
             m.tabID = item.id
             m.kind = !m.inSplit && store.settings.isDeveloperMode(url: t.url) ? .developer : .normal
+            m.reloadIgnoresCache = store.settings.refreshesIgnoringCache(url: t.url)
             m.url = t.url
             let human = SuggestionEngine.humanURL(t.url)
             m.host = AppSettings.siteKey(for: t.url) ?? human
@@ -222,10 +229,11 @@ final class PaneToolbarView: NSView {
             }
         }
         // Arc's toolbar colour (ToolbarColor): the page's report, else the tab's last colour, else
-        // white (MainWindowController.toolbarColors uses the same rule for the card behind the bar).
+        // the page canvas while websites are dark (#1024, a deviation), else white
+        // (MainWindowController.toolbarColors uses the same rule for the card behind the bar).
         // The tab's own colour counts until its page is live: retarget builds this before it is.
         let onCard = m.kind == .normal || m.kind == .developer
-        let cardHex = ToolbarColor.hex(reported: nav.themeColor, remembered: item?.tab?.themeColor)
+        let cardHex = ToolbarColor.hex(reported: nav.themeColor, remembered: item?.tab?.themeColor, canvas: ToolbarSampler.canvasHex)
         let light = ToolbarColor.isLight(hex: cardHex)
         // The hover shows on the bar it's on: dark on a light bar, where white didn't show (#694).
         let hover = ToolbarColor.hover(light: onCard ? light : !palette.isDark)
@@ -313,7 +321,32 @@ final class PaneToolbarView: NSView {
     func extensionButtonFrameOnScreen(_ id: String) -> NSRect? { buttonFrameOnScreen("ext:" + id) }
 
     /// The sliders button (screen rect), for the Site Control Center opened from elsewhere (a toast's Why?).
+    /// cra://debug?developerGlyph: the developer bar's glyph pressed, and its name (#942).
+    func debugPressDeveloperGlyph() -> String { urlButton.debugPressDeveloperGlyph() }
+
+    /// Scenarios (#944): the symbol on the bar's extensions button, and that button pressed.
+    var debugExtensionsSymbol: String { buttons["extensions"]?.debugSymbol ?? "none" }
+    /// The pinned extensions' buttons on this bar, "<id>=on" or "=off" (dimmed), in order; on a WebKit page only those
+    /// with a popup are on (ExtensionLaunch.runsOnWebKitPage).
+    var debugPinnedExtensionStates: String {
+        debugPinnedExtensionIDs.map { "\($0)=\(buttons["ext:" + $0]?.debugEnabled == true ? "on" : "off")" }.joined(separator: ",")
+    }
+    /// The extensions pinned on this bar, by id, in order.
+    var debugPinnedExtensionIDs: [String] {
+        right.compactMap { v in buttons.first { $0.key.hasPrefix("ext:") && $0.value === v && !v.isHidden }?.key.dropFirst(4).description }
+    }
+    func debugPressExtensions() -> Bool {
+        guard let b = buttons["extensions"] else { return false }
+        b.action()
+        return true
+    }
+
     func siteControlsButtonFrameOnScreen() -> NSRect? { buttonFrameOnScreen("extensions") }
+    /// Scenarios: where `cra://debug?toolbarDoubleClick=<label>&on=<control>` presses, the address or a button by its key.
+    func debugControlFrameOnScreen(_ key: String) -> NSRect? {
+        guard key == "address" else { return buttonFrameOnScreen(key) }
+        return urlButton.isHidden ? nil : window?.convertToScreen(urlButton.convert(urlButton.bounds, to: nil))
+    }
 
     /// The leftmost button the keyboard can focus, for `cra://debug?toolbar=focus`.
     var firstFocusableButton: NSView? {
@@ -400,15 +433,17 @@ final class PaneToolbarView: NSView {
                 return glyph("forward", "arrow.right", help: wide ? "" : "Go Forward (⌘])", enabled: enabled, width: 37, iconSize: 15,
                              history: wide ? nil : .forward) { if !wide { $0.navigate("goForward") } }
             case .reload(let loading, let enabled):
-                let b = glyph("reload", loading ? "xmark" : "arrow.clockwise", help: enabled ? "Refresh (⌘R)" : "", enabled: enabled, width: 37,
+                let b = glyph("reload", loading ? "xmark" : m.reloadIgnoresCache ? SidebarSymbols.ignoreCacheReload : "arrow.clockwise",
+                              help: enabled ? (m.reloadIgnoresCache ? "Refresh (Ignore Cache) (⌘R)" : "Refresh (⌘R)") : "", enabled: enabled, width: 37,
                               iconSize: 15, animated: enabled) { if !wide { $0.navigate("reload") } }
                 // A right-click (or ⌃-click) shows the reload menu: Force Refresh, Clear Cookies, Clear Cache and the
-                // developer items. Its commands act on the focused page, so a split pane's bar focuses its own
-                // first, while the menu opens: the window catches up before a row is picked.
+                // developer items, with Clear Site Data while this bar's site is in Developer Mode (a split pane's
+                // too, though its bar stays the plain one). Its commands act on the focused page, so a split pane's
+                // bar focuses its own first, while the menu opens: the window catches up before a row is picked.
                 b.menuProvider = bar.reloadMenu ? { [weak self] in
                     guard let self else { return nil }
                     if let id = self.paneTabID { self.actions.focusPane(id) }
-                    return ReloadMenu.make(self.actions)
+                    return ReloadMenu.make(self.actions, developerMode: self.store.settings.isDeveloperMode(url: self.model.url))
                 } : nil
                 return b
             case .copyURL:
@@ -425,9 +460,10 @@ final class PaneToolbarView: NSView {
                 let e = m.pinned.first { $0.id == id }
                 let b = button("ext:" + id) { ToolbarGlyphButton() }
                 // Arc: the 16 pt action icon with its badge, and no tooltip (Arc 1.171, #106). On a WebKit
-                // page it dims and says why (docs/protected-media.md).
+                // page one without a popup dims and says why (docs/protected-media.md).
+                let state = ExtensionStore.shared.pinButton(id, protectedMedia: m.protectedMedia, help: "")
                 b.configure(symbol: nil, image: ExtensionStore.shared.badged(e?.icon, e?.badge, tint: m.fgDim),
-                            help: m.protectedMedia.map(ExtensionStore.offOnProtectedMedia) ?? "", enabled: m.protectedMedia == nil,
+                            help: state.help, enabled: state.enabled,
                             width: rightBox, iconSize: 16, tint: m.fgDim, hover: m.hover)
                 let pane = paneTabID
                 b.action = { [weak self] in
@@ -456,6 +492,12 @@ final class PaneToolbarView: NSView {
                              help: "Translation Options", width: rightBox, iconSize: 16) { bar in
                     guard let tab else { return }
                     bar.actions.showTranslate(tab, bar.buttonFrameOnScreen("translate"))
+                }
+            case .extensions where m.kind == .developer:
+                // Arc's developer bar has its puzzle piece here, for the Extensions popover; the Site Control Center
+                // hangs from the address glyph instead (#944).
+                return glyph("extensions", DeveloperExtensionsList.symbol, help: "Extensions", width: rightBox, iconSize: 16) { bar in
+                    bar.actions.showDeveloperExtensions(bar.paneTabID, bar.buttonFrameOnScreen("extensions"))
                 }
             case .extensions:
                 return glyph("extensions", "slider.horizontal.2.square", help: "Extensions", width: rightBox, iconSize: 16) {
@@ -786,6 +828,10 @@ final class ToolbarGlyphButton: NSView {
     private var turnsOnPress = false
     private var hovering = false { didSet { if hovering != oldValue { refreshFill() } } }
     private var shown: (String?, NSImage?, CGFloat, NSColor, Bool)?
+    /// The symbol it shows, for scenarios.
+    var debugSymbol: String { shown?.0 ?? "-" }
+    /// Scenarios: whether a click does something (a dimmed button's doesn't).
+    var debugEnabled: Bool { enabled }
     private var hover = NSColor.white.withAlphaComponent(0.1)
     private var iconBox: NSSize?
     var cornerRadius: CGFloat = 7 { didSet { layer?.cornerRadius = cornerRadius } }
@@ -890,6 +936,11 @@ final class ToolbarGlyphButton: NSView {
     }
 
     override var mouseDownCanMoveWindow: Bool { false }
+    /// Edge to edge the bar lies in the hidden title bar's band, where AppKit zooms the window for a double click on a
+    /// plain view. A control keeps its own presses by answering this, as NSControl does: two quick clicks on Back go
+    /// back twice.
+    @objc(_opaqueRectForWindowMoveWhenInTitlebar)
+    func titlebarDragExclusion() -> NSRect { bounds }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { takesClickFromChildWindow }
     /// The button takes its clicks itself: AppKit asks the hit view about the first click, and
     /// that was the glyph's image view.
@@ -933,6 +984,17 @@ final class ToolbarURLButton: NSView, NSTextFieldDelegate {
     var action: () -> Void = {}
     /// The link glyph's own click (Copy Current URL) and the address's right-click menu.
     var onCopy: () -> Void = {}
+    /// A click on the developer bar's glyph (the lock, or "i" over http): the Site Control Center, as Arc's (#942, #944).
+    var onSiteControls: () -> Void = {}
+    /// The developer bar's glyph, by its SF Symbol name.
+    private(set) var developerGlyph = ""
+
+    /// cra://debug?developerGlyph: the glyph's name, after a click on it.
+    func debugPressDeveloperGlyph() -> String {
+        guard developer else { return "not a developer bar" }
+        onSiteControls()
+        return developerGlyph
+    }
     var menuProvider: (() -> NSMenu?)?
     /// Developer mode's in-place address field: the text Return submits, and editing starting/ending.
     var onCommit: (String) -> Void = { _ in }
@@ -972,10 +1034,12 @@ final class ToolbarURLButton: NSView, NSTextFieldDelegate {
         }
     }
     private var lead: CGFloat { showsCopy ? Self.pillStart : 0 }
-    private enum Region { case none, copy, address }
+    private enum Region { case none, copy, address, site }
     private var region = Region.none { didSet { if region != oldValue { refreshFill() } } }
     private let copyFill = NSView()
     private let addressFill = NSView()
+    /// The developer glyph's hover fill (#942).
+    private let siteFill = NSView()
     private static let copyBox: CGFloat = 24, pillStart: CGFloat = 20, textStart: CGFloat = 27, pillPad: CGFloat = 7
 
     override init(frame: NSRect) {
@@ -984,9 +1048,9 @@ final class ToolbarURLButton: NSView, NSTextFieldDelegate {
         super.init(frame: frame)
         wantsLayer = true
         layer?.cornerCurve = .continuous
-        for f in [copyFill, addressFill] {
+        for f in [copyFill, addressFill, siteFill] {
             f.wantsLayer = true
-            f.layer?.cornerRadius = 7
+            f.layer?.cornerRadius = f === siteFill ? 5 : 7
             f.layer?.cornerCurve = .continuous
             addSubview(f)
         }
@@ -1042,6 +1106,9 @@ final class ToolbarURLButton: NSView, NSTextFieldDelegate {
 
     override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
+    /// As ToolbarGlyphButton's: a double click on the address is the address's, not the hidden title bar's.
+    @objc(_opaqueRectForWindowMoveWhenInTitlebar)
+    func titlebarDragExclusion() -> NSRect { bounds }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { takesClickFromChildWindow }
     /// Clicks land on the button, not its label (AppKit asks the hit view about the first click);
     /// the address field takes its own while editing.
@@ -1075,7 +1142,9 @@ final class ToolbarURLButton: NSView, NSTextFieldDelegate {
         refreshFill()
         tip.text = url
         if developer {
-            icon.image = SidebarSymbols.image(url.hasPrefix("https://") ? "lock.fill" : "globe", size: 11, weight: .semibold)
+            // Arc: a lock over https, an "i" over anything else (#944).
+            developerGlyph = url.hasPrefix("https://") ? "lock.fill" : "info"
+            icon.image = SidebarSymbols.image(developerGlyph, size: 11, weight: .semibold)
             icon.contentTintColor = fgDim
             label.attributedStringValue = NSAttributedString(string: url, attributes: [.font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular), .foregroundColor: fg])
         } else {
@@ -1114,6 +1183,9 @@ final class ToolbarURLButton: NSView, NSTextFieldDelegate {
         let iconW = iconWidth
         let gap: CGFloat = developer ? 12 : 7
         icon.frame = NSRect(x: pad, y: 0, width: iconW, height: h)
+        // The glyph's own button in developer mode: a 22 pt box round it.
+        siteFill.isHidden = !developer
+        siteFill.frame = NSRect(x: pad + iconW / 2 - 11, y: (h - 22) / 2, width: 22, height: 22)
         let lh = label.intrinsicContentSize.height
         let lx = pad + iconW + gap
         label.frame = NSRect(x: lx - SidebarText.inset, y: (h - lh) / 2, width: max(0, bounds.width - lx - pad) + 2 * SidebarText.inset, height: lh)
@@ -1195,7 +1267,8 @@ final class ToolbarURLButton: NSView, NSTextFieldDelegate {
     func controlTextDidEndEditing(_ obj: Notification) { endEditing(commit: false) }
 
     private func refreshFill() {
-        layer?.backgroundColor = (!split && region != .none ? hover : .clear).cgColor
+        layer?.backgroundColor = (!split && (region == .address || (!developer && region != .none)) ? hover : .clear).cgColor
+        siteFill.layer?.backgroundColor = (developer && region == .site ? hover : .clear).cgColor
         copyFill.layer?.backgroundColor = (split && region == .copy ? copyHover : .clear).cgColor
         addressFill.layer?.backgroundColor = (split && region == .address ? hover : .clear).cgColor
     }
@@ -1203,6 +1276,7 @@ final class ToolbarURLButton: NSView, NSTextFieldDelegate {
     private func region(at event: NSEvent) -> Region {
         let p = convert(event.locationInWindow, from: nil)
         guard bounds.contains(p) else { return .none }
+        if developer && !siteFill.isHidden && siteFill.frame.contains(p) { return .site }
         return split && p.x < lead ? .copy : .address
     }
 
@@ -1228,6 +1302,7 @@ final class ToolbarURLButton: NSView, NSTextFieldDelegate {
         switch region(at: event) {
         case .copy: copyFromGlyph()
         case .address: action()
+        case .site: onSiteControls()
         case .none: break
         }
     }

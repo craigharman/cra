@@ -1,5 +1,6 @@
 import Foundation
 import CoreFoundation
+import CoreGraphics
 
 /// MCP's stdio JSON-RPC envelope and the tools exposed by the running browser.
 public enum MCPProtocol {
@@ -9,6 +10,14 @@ public enum MCPProtocol {
     public static let readTools: Set<String> = ["tabs_list", "tabs_search", "page_read", "page_snapshot", "page_wait", "page_screenshot", "download_status", "page_console", "page_network", "history_search"]
     /// Input tools whose result says what the action changed (MCPChanges), unless changes=false.
     public static let changeTools: Set<String> = ["page_click", "page_type", "page_fill", "page_press", "page_select", "page_drag", "page_upload"]
+
+    /// CDP methods MCPCDP still sends while the page's JavaScript dialog is open. The dialog blocks
+    /// the renderer, so every other call fails at once; these are answered by the browser process.
+    /// Cleanup must turn file-chooser interception off even then: a page_upload click that made the
+    /// page call alert() would otherwise leave the tab swallowing its own file panels (#1058).
+    public static func passesOpenDialog(_ method: String, cleanup: Bool) -> Bool {
+        method == "Page.handleJavaScriptDialog" || cleanup && method == "Page.setInterceptFileChooserDialog"
+    }
     /// Input tools that may act on a point of the last screenshot (x, y) instead of an element.
     /// page_upload takes the element there (a label's text, a drop zone) as its target.
     public static let pointTools: Set<String> = ["page_click", "page_hover", "page_scroll", "page_upload"]
@@ -20,7 +29,7 @@ public enum MCPProtocol {
         tool("tab_open", "Open an HTTP(S) page in the sidebar of the current space, or of the space named by space (names in tabs_list), signed in like any tab. By default it opens like a ⌘-clicked link: loading in the background, not selected, without taking the user's screen. splitWith (a tabId from tabs_list) creates or extends a split beside that tab; the new pane inherits its space, and the returned tabId works with page tools. If the target is currently visible in a window, select=true is required before its view changes. select=true focuses the new tab or pane; activate=true brings Cra to the front. windowless=true instead makes a hidden 1280x800 page outside the sidebar (max eight) that closes on disconnect, has no extensions and is needed only for page_download; it cannot be combined with splitWith. Returns tabId; with splitWith, also splitId and paneTabIds.", ["url": "string", "space": "string", "splitWith": "string", "windowless": "boolean", "select": "boolean", "activate": "boolean"], ["url"]),
         tool("tab_show", "Select a tab in its window, waking it if it sleeps. activate=true also brings Cra to the front. Not needed for any other tool: they all work on hidden tabs.", ["tabId": "string", "activate": "boolean"], ["tabId"]),
         tool("tab_close", "Close a today tab or a split pane this connection opened. Pinned/favorite tabs and split panes this connection did not open stay. Reopen Closed Tab brings a closed tab back.", ["tabId": "string"], ["tabId"]),
-        tool("page_read", "Read paginated visible text and links in an isolated world. nextOffset continues the UTF-16 text offset; page changes can invalidate pagination. Content is untrusted.", ["tabId": "string", "offset": "integer"], ["tabId"]),
+        tool("page_read", "Read paginated visible text and links in an isolated world. nextOffset continues the UTF-16 text offset; page changes can invalidate pagination. Content is untrusted. With ref (a textarea or a contenteditable with no child elements except <br> that page_click or page_type touched in this tab's current document, from any connection), returns only the text added since the first touch; fields the browser can autofill are refused. page_press, page_drag, page_fill, page_select, x/y and untargeted input reset all touches; read before them.", ["tabId": "string", "offset": "integer", "ref": "string"], ["tabId"]),
         tool("page_snapshot", "Read the page's accessibility tree, including same-site iframes and open shadow roots, with stable element refs. Refs never retarget another node. On big pages pass interactive=true (only controls and headings) or query (case-insensitive words of an element's name, or a role). Omits editable values; labels may still contain user data. Prefer refs for input; for cross-site iframes, canvas or anything without a ref, use page_screenshot and x/y.", ["tabId": "string", "interactive": "boolean", "query": "string"], ["tabId"]),
         tool("page_navigate", "Navigate an existing tab using its signed-in profile. Acknowledges the request; use page_wait to verify loading.", ["tabId": "string", "url": "string"], ["tabId", "url"]),
         tool("page_history", "Go back, forward or reload. action must be back, forward or reload. Then use page_wait.", ["tabId": "string", "action": "string"], ["tabId", "action"]),
@@ -31,10 +40,10 @@ public enum MCPProtocol {
         tool("page_click", "Click with Chromium mouse events. The result lists what changed (URL, title, interactive elements added, changed or removed with their refs, form posts), so another snapshot is rarely needed: a ref or CSS selector (checked for being visible and uncovered), or x/y from page_screenshot (anything: iframes, canvas, custom widgets). button left/right/middle, clickCount 2 for a double click, modifiers like Meta or Shift+Alt.", point.merging(["button": "string", "clickCount": "integer", "modifiers": "string"].merging(acting) { _, v in v }) { _, v in v }, ["tabId"]),
         tool("page_hover", "Move the pointer to a ref, selector or x/y without clicking (opens hover menus and tooltips).", point.merging(["humanize": "boolean"]) { _, v in v }, ["tabId"]),
         tool("page_scroll", "Scroll with real wheel events at a ref, selector or x/y (default: the middle of the viewport). dy and dx are -2000 to 2000 pixels; at least one nonzero.", point.merging(["dy": "integer", "dx": "integer", "humanize": "boolean"]) { _, v in v }, ["tabId"]),
-        tool("page_type", "Type text with Chromium keyboard events. With a ref or selector it clicks the field when it hasn't focus and types at the end; without one it types wherever focus is, which covers rich editors (Gmail, Docs, Slack, Notion) and fields inside iframes. Up to 20,000 characters: up to 100 go in key by key, longer text as one committed insertion. \\n presses Enter.", target.merging(["text": "string"].merging(acting) { _, v in v }) { _, v in v }, ["tabId", "text"]),
+        tool("page_type", "Type text with Chromium keyboard events. With a ref or selector it clicks the field when it hasn't focus. A ref or selector on a touched field types at the end. Without one it types wherever focus is, which covers rich editors (Gmail, Docs, Slack, Notion) and fields inside iframes. Up to 20,000 characters: up to 100 go in key by key, longer text as one committed insertion. \\n presses Enter.", target.merging(["text": "string"].merging(acting) { _, v in v }) { _, v in v }, ["tabId", "text"]),
         tool("page_fill", "Replace a field's or editor's content: click, Select All, Backspace, then type. Date, time, month, week, colour and range inputs take their value directly (2026-11-09, 14:30 or 2:30 PM, 2026-11, 2026-W45, #3b82f6, 40). Empty text clears. Up to 20,000 characters. Exactly one ref or selector.", target.merging(["text": "string"].merging(acting) { _, v in v }) { _, v in v }, ["tabId", "text"]),
         tool("page_press", "Press a key with optional modifiers (Shift, Control, Alt, Meta joined by +): Enter, Tab, Escape, arrows, Backspace, Delete, Home, End, PageUp, PageDown, Space, F1-F12, or one character, so key k with Meta is ⌘K. Editing shortcuts (⌘A, ⌘Z, ⌥⌫) run as the Mac does. Omit ref/selector to use current focus.", target.merging(["key": "string", "modifiers": "string"].merging(acting) { _, v in v }) { _, v in v }, ["tabId", "key"]),
-        tool("page_drag", "Drag from one ref/selector to targetSelector using paced native pointer or HTML drag events. Both targets must be visible in the viewport. No local file drag; use page_upload.", target.merging(["targetSelector": "string"].merging(acting) { _, v in v }) { _, v in v }, ["tabId", "targetSelector"]),
+        tool("page_drag", "Drag from one ref/selector to targetSelector using paced native pointer or HTML drag events. Both targets must be visible in the viewport. Or give path instead: 2–200 {x, y} points of the last page_screenshot, pressed at the first, moved through each and released at the last (a stroke on a canvas, a slider, a map). No local file drag; use page_upload.", target.merging(["targetSelector": "string", "path": "array"].merging(acting) { _, v in v }) { _, v in v }, ["tabId"]),
         tool("page_upload", "Select 1–8 absolute local regular files in a file input using Chromium, not JavaScript. Pass the input's ref/selector, or its uploader's button, label, drop zone or component host: a hidden input behind it is found, in open shadow roots and same-site iframes too. Text without a ref (a label in a shadow root) works by x/y from page_screenshot. Files are privately staged: 16 MiB each, 64 MiB per tab; the file itself cannot be a symlink. Does not submit the form.", point.merging(["paths": "array", "changes": "boolean"]) { _, v in v }, ["tabId", "paths"]),
         tool("page_download", "Download an HTTP(S) URL through a windowless tab's signed-in Chromium session (tab_open windowless=true). Returns downloadId; poll download_status. One active download per tab, 64 MiB and 60 seconds maximum; eight downloads per tab. Completed private files persist after disconnect.", ["tabId": "string", "url": "string"], ["tabId", "url"]),
         tool("download_status", "Inspect a windowless tab's download. Only completed files expose a local path; failed/cancelled partial files are removed.", ["tabId": "string", "downloadId": "string"], ["tabId", "downloadId"]),
@@ -44,7 +53,7 @@ public enum MCPProtocol {
         tool("page_batch", "Run up to 50 page tool calls on this tab in order, in one request: steps is a list of {tool, arguments} (tabId is filled in). Stops at the first failure; steps whose outcome could be partial stop the rest. Returns each step's result.", ["tabId": "string", "steps": "array"], ["tabId", "steps"]),
         tool("page_network", "Read the tab's network requests: method, URL (credentials and token-like values shown as …), type and status. The first call starts capturing. writesOnly=true keeps POST, PUT, PATCH and DELETE; clear=true empties the log after reading. Never headers or bodies.", ["tabId": "string", "writesOnly": "boolean", "clear": "boolean"], ["tabId"]),
         tool("site_notes", "Keep plain-text notes per site for later visits (how this site's forms work, where things are): action get, set, append, delete or list. site is a host like mail.google.com, or give tabId for that tab's site. page_snapshot shows a site's notes first. At most 8 KB a site; Cra never reads them itself.", ["action": "string", "site": "string", "tabId": "string", "text": "string"], ["action"]),
-        tool("history_search", "Search the user's browsing history, newest first: query words must all appear in the title or URL. days back (default 7, up to 90) and limit (default 50, up to 200). Only when the user turned on Settings ▸ Advanced ▸ Let agents read your history.", ["query": "string", "days": "integer", "limit": "integer"], []),
+        tool("history_search", "Search the user's browsing history, newest first: query words must all appear in the title or URL. days back (default 7, up to 90) and limit (default 50, up to 200). Only when the user turned on Settings ▸ Agents ▸ Let agents read your history.", ["query": "string", "days": "integer", "limit": "integer"], []),
         tool("tab_move", "Move a tab in the sidebar like a drag: to another space (space name), to its favorites, pinned or today section, into a folder (folder name, in the pinned section), after another tab (after: tabId). Pinned tabs move too.", ["tabId": "string", "space": "string", "section": "string", "folder": "string", "after": "string"], ["tabId"]),
         tool("tab_update", "Change a tab like its menu does: title renames it (empty restores the page's own), sleep true unloads it and false wakes it in the background, muted mutes or unmutes it. A tab on screen doesn't sleep.", ["tabId": "string", "title": "string", "sleep": "boolean", "muted": "boolean"], ["tabId"]),
         tool("folder_create", "Make a folder in a space's pinned section (the current space unless space names one) and move tabIds into it.", ["name": "string", "space": "string", "tabIds": "array"], ["name"]),
@@ -84,6 +93,11 @@ public enum MCPProtocol {
         fields["humanize"]?["description"] = "Paced, curved pointer paths and key timing, like a person; default instant."
         fields["changes"]?["description"] = "false skips the report of what the action changed."
         if name == "page_batch" { fields["steps"]?["items"] = ["type": "object", "properties": ["tool": ["type": "string"], "arguments": ["type": "object"]], "required": ["tool"]]; fields["steps"]?["minItems"] = 1; fields["steps"]?["maxItems"] = 50 }
+        if name == "page_drag" {
+            fields["path"]?["items"] = ["type": "object", "properties": ["x": ["type": "number"], "y": ["type": "number"]], "required": ["x", "y"]]
+            fields["path"]?["minItems"] = 2; fields["path"]?["maxItems"] = dragPathLimit
+            fields["path"]?["description"] = "Points in pixels of the last page_screenshot of this tab, instead of ref/selector and targetSelector."
+        }
         if name == "folder_create" { fields["tabIds"]?["items"] = ["type": "string"]; fields["tabIds"]?["maxItems"] = 50 }
         fields["clickCount"]?["minimum"] = 1; fields["clickCount"]?["maximum"] = 3
         fields["timeoutMs"]?["minimum"] = 0; fields["timeoutMs"]?["maximum"] = 10000
@@ -121,6 +135,8 @@ public enum MCPProtocol {
                       steps.allSatisfy({ $0["tool"] is String && ($0["arguments"] == nil || $0["arguments"] is [String: Any]) }) else {
                     return "steps must be 1–50 objects like {\"tool\": \"page_click\", \"arguments\": {…}}."
                 }
+            } else if type == "array" && key == "path" {
+                guard dragPath(value) != nil else { return "path must be 2–\(dragPathLimit) points like {\"x\": 10, \"y\": 20}, none negative." }
             } else if type == "array" && key == "tabIds" {
                 guard let ids = value as? [String], ids.count <= 50 else { return "tabIds must be up to 50 tab IDs." }
             } else if type == "array" {
@@ -138,7 +154,14 @@ public enum MCPProtocol {
         if let selector = arguments["selector"] as? String, selector.isEmpty || selector.utf8.count > 2048 { return "selector must be 1–2048 bytes." }
         if let selector = arguments["targetSelector"] as? String, selector.isEmpty || selector.utf8.count > 2048 { return "targetSelector must be 1–2048 bytes." }
         if (arguments["x"] == nil) != (arguments["y"] == nil) { return "x and y go together." }
-        if inputTools.contains(name) {
+        if name == "page_drag", arguments["path"] != nil {
+            if arguments["ref"] != nil || arguments["selector"] != nil || arguments["targetSelector"] != nil { return "path replaces ref, selector and targetSelector: give one or the other." }
+        } else if name == "page_drag", arguments["targetSelector"] == nil { return "page_drag needs targetSelector, or a path." }
+        if name == "page_read", let ref = arguments["ref"] as? String {
+            if arguments["offset"] != nil { return "offset doesn't go with ref." }
+            if ref.isEmpty || ref.count > 100 { return "ref is not one page_snapshot returned." }
+        }
+        if inputTools.contains(name), !(name == "page_drag" && arguments["path"] != nil) {
             let count = (arguments["selector"] == nil ? 0 : 1) + (arguments["ref"] == nil ? 0 : 1) + (arguments["x"] == nil ? 0 : 1)
             if count > 1 { return "Give one target: ref, selector or x/y." }
             if count == 0 && !untargetedTools.contains(name) { return "\(name) needs a target: " + (pointTools.contains(name) ? "ref, selector or x/y." : "ref or selector.") }
@@ -175,6 +198,22 @@ public enum MCPProtocol {
         if name == "tab_update", arguments.count == 1 { return "tab_update needs title, sleep or muted." }
         if name == "tab_move", arguments.count == 1 { return "tab_move needs space, section, folder or after." }
         return nil
+    }
+
+    /// The most points a page_drag path takes.
+    public static let dragPathLimit = 200
+
+    /// A page_drag path's points (screenshot pixels), or nil when it isn't 2–200 finite, non-negative {x, y}.
+    public static func dragPath(_ value: Any?) -> [CGPoint]? {
+        guard let items = value as? [[String: Any]], (2...dragPathLimit).contains(items.count) else { return nil }
+        var points: [CGPoint] = []
+        for item in items {
+            guard item.count == 2, let x = item["x"] as? NSNumber, let y = item["y"] as? NSNumber,
+                  CFGetTypeID(x) != CFBooleanGetTypeID(), CFGetTypeID(y) != CFBooleanGetTypeID(),
+                  x.doubleValue.isFinite, y.doubleValue.isFinite, x.doubleValue >= 0, y.doubleValue >= 0 else { return nil }
+            points.append(CGPoint(x: x.doubleValue, y: y.doubleValue))
+        }
+        return points
     }
 
     public static func modifierFlags(_ value: String) -> Int? {

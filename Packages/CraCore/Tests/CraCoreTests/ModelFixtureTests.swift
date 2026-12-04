@@ -151,6 +151,17 @@ struct ModelFixtureTests {
         #expect(legacy == legacyRecorded)
     }
 
+    /// A Tidy Tabs group closed on Open folders on cards stays closed after a relaunch (TabGroupCards, #1093). Files from
+    /// before it close none, so every group is open, as it always was.
+    @Test func closedTabGroupsLoadAsRecorded() throws {
+        let (loaded, recorded) = try Self.load("windows.json", as: WindowPrefs.self)
+        let group = UUID(uuidString: "D0000000-0000-0000-0000-00000000000A")!
+        #expect(loaded.collapsedTabGroups == [group] && recorded.collapsedTabGroups == [group])
+        let saved = try #require(JSONSerialization.jsonObject(with: Self.data("recorded", "windows.json")) as? [String: Any])
+        #expect(saved["collapsedTabGroups"] as? [String] == [group.uuidString])
+        #expect(try Self.load("windows-legacy.json", as: WindowPrefs.self).loaded.collapsedTabGroups.isEmpty)
+    }
+
     /// A window quit in macOS full screen opens in full screen again. Files from before #426
     /// have no `fullScreen` and open windowed, as they always did.
     @Test(.bug("https://github.com/VictorKildahl/cra/issues/426"))
@@ -204,6 +215,19 @@ struct ModelFixtureTests {
         #expect(try Self.roundTrips(loaded))
         let saved = try #require(JSONSerialization.jsonObject(with: Self.encoder.encode(loaded)) as? [String: Any])
         let file = try #require(JSONSerialization.jsonObject(with: Self.data("recorded", "sync-history.json")) as? [String: Any])
+        #expect(NSDictionary(dictionary: saved).isEqual(to: file))
+    }
+
+    /// Since easels sync, each bundle in sync-history.json keeps its easels (without pictures), what
+    /// Easel.merge merges against. An entry, or a whole history, from an older Cra has none.
+    @Test func syncHistoryWithEaselsLoadsAsRecorded() throws {
+        let (loaded, recorded) = try Self.load("sync-history-easels.json", as: SyncHistory.self)
+        #expect(loaded == recorded)
+        #expect(loaded.entries.map { $0.easels?.map(\.title) } == [["Board", "Plan"], nil])
+        #expect(try Self.load("sync-history.json", as: SyncHistory.self).loaded.entries.allSatisfy { $0.easels == nil })
+        #expect(try Self.roundTrips(loaded))
+        let saved = try #require(JSONSerialization.jsonObject(with: Self.encoder.encode(loaded)) as? [String: Any])
+        let file = try #require(JSONSerialization.jsonObject(with: Self.data("recorded", "sync-history-easels.json")) as? [String: Any])
         #expect(NSDictionary(dictionary: saved).isEqual(to: file))
     }
 
@@ -290,6 +314,19 @@ struct ModelFixtureTests {
         #expect(try Self.roundTrips(loaded))
         #expect(loaded.isRefused(folder: "aeblfdkhhhdcdjpifhhbdiojplfjncoa", inProfile: "Default"))
         #expect(!loaded.isRefused(folder: "aeblfdkhhhdcdjpifhhbdiojplfjncoa", inProfile: "Profile 9"))
+    }
+
+    /// boosts.json holds the user's own Boosts, and disabled-built-in-boosts.json the ids of the Boosts built into Cra
+    /// that are turned off. A built-in itself is never saved, so each Cra brings its own version of it; an id no Cra
+    /// builds in any more is dropped. A Boost saved before the small wheel handle moved keeps Arc's eighth turn.
+    @Test func boostsLoadAsRecorded() throws {
+        let (saved, recordedSaved) = try Self.load("boosts.json", as: [Boost].self)
+        let (off, recordedOff) = try Self.load("disabled-built-in-boosts.json", as: [UUID].self)
+        let boosts = BuiltInBoosts.merged(saved, off: Set(off))
+        #expect(BuiltInBoosts.saved(boosts) == recordedSaved)
+        #expect(BuiltInBoosts.off(in: boosts) == recordedOff)
+        #expect(try Self.roundTrips(BuiltInBoosts.saved(boosts)))
+        #expect(boosts.first { $0.id == BuiltInBoosts.webStore.id }?.enabled == false)
     }
 
     /// shared-extensions.json (discussion #595): the shared extensions, the profiles each was taken out of, and the

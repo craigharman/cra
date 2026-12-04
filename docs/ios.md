@@ -110,6 +110,11 @@ Create other iPads (13-inch, mini) by hand with `xcrun simctl create "<name>" <t
 
 ### On the iPhone Duo
 
+The Duo needs the app linked against the iOS 27.1 SDK or newer. iOS keeps an app linked on an older SDK in
+compatibility mode there: App Store 0.1.2 (build 1478, iOS 26.5 SDK, Xcode 26.6) showed a black column beside every
+page on the closed screen and a phone-sized window in the middle of the open one, while builds from source filled
+both. `scripts/ios-testflight.sh` runs `scripts/ios-sdk-check.sh` on the archive and won't upload an older one.
+
 On the Duo, the Spaces sheet's backgrounds (sync intro, Connecting, share prompt, icon bar) run under the status column, while its content stays in the safe area.
 
 The open Duo is treated like a small iPad (#866, Victor's call on 0xJeu's proposal, 27 Nov 2026), decided by
@@ -144,7 +149,13 @@ CRA_IOS_SIM="Cra Duo" scripts/ios.sh test CraUITests/GestureTests CraUITests/Set
 ```
 
 `scripts/ios.sh` would otherwise create an iPhone 17 under that name. Set posture (closed,
-half open, open) in Simulator, not in the script. The harness takes geometry from the app's
+half open, open) in Simulator, not in the script. With Xcode 27.2, `xcodebuild -downloadPlatform iOS` also installs
+the Duo's own runtime (`com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4`), Simulator is
+`Xcode.app/Contents/Applications/DeviceHub.app`, and its posture buttons (help "Closed", "Partially Open", "Open") can
+be pressed through Accessibility without the pointer. The closed and open screens are separate `--display` UUIDs in
+`simctl io <udid> enumerate` (1398 × 2034 and 2007 × 2853 px), listed once DeviceHub shows the device. To see what an
+older SDK does, stamp a copy of the built app with `vtool -set-build-version iossim 17.0 26.5 -replace` and re-sign it
+ad hoc with its entitlements. The harness takes geometry from the app's
 window because `app.frame` is portrait-swapped when open. XCTest screenshots can be black on
 the inner screen; `CRA_IOS_SIM="Cra Duo" scripts/ios.sh shot /tmp/duo.png` is the picture to
 trust. Pass `--display` to `simctl io screenshot` too, or it can return the Duo's unlit display.
@@ -154,8 +165,9 @@ it skips, except the promised Spaces background test, which fails on blank or mi
 
 StatusBandTests skips on the Duo: the right-hand column or
 top-right status cluster has no top safe area, and band placement is an open product question
-(duo research, finding 8). PageUnderBarTests skips before iOS 26 (no obscured content insets)
-and on the Duo (the pixel check).
+(duo research, finding 8). StickyHeaderTests also skips on the Duo: with no top safe area,
+its "below the band" check means nothing. PageUnderBarTests skips before iOS 26 (no obscured
+content insets) and on the Duo (the pixel check).
 
 Expected failures on the **closed** Duo (app bugs and unresolved iOS 27 behaviour; these tests
 remain enabled):
@@ -172,6 +184,13 @@ remain enabled):
 | `PlainHTTPTests/testBackFromARefusedAddressReturnsToThePageBefore` | Menu below the 678 pt screen after typing, on a reused simulator only; passes on a fresh Duo (unresolved) |
 | `ShareExtensionTests/testTheShareSheetSavesThroughTheExtension` | iOS 27 extension unresolved |
 | `AppIconDockTests/testChangeAppIconShowsTheDock` | Intermittent in research; passed rerun |
+| `TabSwitcherIconTests/testALoneCardSitsInTheMiddle` | Cards stay left of the status column (closed-screen rule); the test centres on the whole window |
+| `TabSwitcherIconTests/testTheFirstAndTheLastCardRestInTheMiddle` | Cards stay left of the status column (closed-screen rule); the test centres on the whole window |
+| `TabSwitcherIconTests/testWithTwoTabsBothCardsRestInTheMiddle` | Cards stay left of the status column (closed-screen rule); the test centres on the whole window |
+| `GestureTests/testSwipingBackOnAFirstPageArchivesTheTabAndTheOppositeSwipeReopensIt` | The first reopen swipe after the tab row closes is dropped; a second swipe reopens. Unresolved, possibly an app bug, so there is no retry |
+| `KeyCommandTests/testCommandLEditsTheAddress` | ⌘L does not open the search sheet on the Duo; passes on an iPhone on iOS 27.0. Cause undetermined |
+| `KeyCommandTests/testCommandLSearchesOnTheEmptyHome` | ⌘L does not open the search sheet on the Duo; passes on an iPhone on iOS 27.0. Cause undetermined |
+| `KeyCommandTests/testCommandTSearchesForANewTab` | ⌘T does not open the search sheet on the Duo; passes on an iPhone on iOS 27.0. Cause undetermined |
 
 Expected failures on the **open and half-open** Duo:
 
@@ -185,8 +204,18 @@ Expected failures on the **open and half-open** Duo:
 | `LinkMenuTests/testAPrivateBackgroundTabWaitsInTheRow` | Title never arrives |
 | `PageBasicsTests/testADownloadIsSavedAnnouncedAndListed` | Download name numbering |
 | `SpacesTests/testTheMacsSpacesOpenFromTheTabRow` | Synced Spaces unresolved |
+| `SpacesTests/testManySpacesKeepTheSheetOnScreen` | Spaces sheet extends beyond the screen |
+| `TabSwitcherIconTests/testATabCardShowsTheSitesOwnIconInItsOwnShape` | Icon pixel check samples the row background on the wide screen |
 | `SpacesTests/testSpacesBackgroundsReachTheWindowEdges` | XCTest inner-screen capture does not match the window |
 | `CustomSearchEngineTests/testACustomEngineTakesTheSearch` | Alert Save |
+| `GestureTests/testSwipingBackOnAFirstPageArchivesTheTabAndTheOppositeSwipeReopensIt` | The first reopen swipe after the tab row closes is dropped; a second swipe reopens. Unresolved, possibly an app bug, so there is no retry |
+| `KeyCommandTests/testCommandLEditsTheAddress` | ⌘L does not open the search sheet on the Duo; passes on an iPhone on iOS 27.0. Cause undetermined |
+| `KeyCommandTests/testCommandLSearchesOnTheEmptyHome` | ⌘L does not open the search sheet on the Duo; passes on an iPhone on iOS 27.0. Cause undetermined |
+| `KeyCommandTests/testCommandTSearchesForANewTab` | ⌘T does not open the search sheet on the Duo; passes on an iPhone on iOS 27.0. Cause undetermined |
+| `GestureTests/testFlickingUpBesideTheTabButtonStillSwitches` | Locked #537. `MobileBottomBar.previousTabZone` ignores the wide-screen band, so the zone ends at x=248 while the tabs button spans 223-270. App issue for the maintainer |
+| `MenuHapticsTests/testTheMenusControlsTickOnPressAndRelease` | Locked #675. Tapping `menu-host` opens the address sheet without its press tick. Cause undetermined, app side |
+| `SearchFieldTests/testTheClearButtonsCrossIsCutOut` | XCTest inner-screen capture is rotated against the window, so the pixel check samples the wrong spot |
+| `SearchFieldTests/testTheIncognitoMaskIsHollowUntilItIsOn` | XCTest inner-screen capture is rotated against the window, so the pixel check samples the wrong spot |
 
 These lists record the research expectations, not exemptions in the harness. Other failures
 need hierarchy or `simctl` screenshot evidence to distinguish a harness miss from a Cra bug.

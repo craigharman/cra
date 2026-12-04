@@ -5,7 +5,7 @@
 #   scripts/test.sh core      only Packages/CraCore (swift test)
 # A new harness is one more `suite` line below.
 set -uo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 
 failed=()
 suite() {
@@ -18,14 +18,22 @@ suite "CraCore" swift test --package-path Packages/CraCore
 suite "Shipped-issue tests" scripts/promises.py
 suite "Shipped-issue lock" python3 Tests/test_promises.py
 suite "Engine element checks" python3 Tests/test_element_checks.py
+suite "Engine patches apply again" python3 Tests/test_apply_patches.py
 suite "Chromium filter worker and loader" Tests/test-filter-worker.sh
 suite "Filter list scriptlets (#845)" node --test Tests/ScriptletTests.js
 suite "Engine security check" python3 Tests/test_engine_security.py
 suite "Web features map" python3 -I scripts/web-features.py
+suite "Settings search index (#1089)" python3 -I scripts/settings-index.py --check
 suite "Web features check" python3 Tests/test_web_features.py
+suite "Harness list" python3 Tests/test_harnesses.py
 suite "Notarize dist (#720)" scripts/test-notarize-dist.sh
 suite "Load paths (#720)" scripts/test-load-paths.sh
+suite "Linked SDK (#876)" scripts/test-sdk-version.sh
+suite "Dev app (dev.sh on the engine)" scripts/test-dev-app.sh
+suite "Back-deployed Date operators (crash-date-compare-27-2-beta)" scripts/test-weak-imports.sh
+suite "Scenario files" scripts/test-scenario-files.sh
 suite "Scenario lines" scripts/test-scenario-line.sh
+suite "Scenario stalls" scripts/test-scenario-stalls.sh
 if [ "${1:-}" != core ]; then
   suite "Browser manager" Tests/test-browser-manager.sh
   suite "Filter group disclosure" scripts/test-filter-group-card.sh
@@ -34,6 +42,8 @@ if [ "${1:-}" != core ]; then
   suite "Ask on Page service" scripts/test-ask-on-page-service.sh
   suite "Ask on Page lifecycle" scripts/test-ask-on-page-lifecycle.sh
   suite "iOS popup ownership" scripts/test-mobile-popup.sh
+  suite "iPhone SDK check" scripts/test-ios-sdk-check.sh
+  suite "TestFlight upload" scripts/test-ios-testflight.sh
   suite "Floating sidebar" scripts/test-floating-sidebar.sh
   suite "Space pages mask" scripts/test-pager-mask.sh
   suite "Extension popup candidate" scripts/test-extension-popup-candidate.sh
@@ -63,6 +73,7 @@ if [ "${1:-}" != core ]; then
   suite "Import skipped list" scripts/test-skipped-list.sh
   suite "Content blocker" scripts/test-content-blocker.sh
   suite "WebKit stores" scripts/test-webkit-stores.sh
+  suite "WebKit media presentations" scripts/test-webkit-media.sh
   suite "Update channels" scripts/test-update-channels.sh
   suite "Feed counts kept on promote" scripts/test-feed-counts.sh
   suite "Command bar glyph" scripts/test-command-bar-glyph.sh
@@ -73,6 +84,7 @@ if [ "${1:-}" != core ]; then
   suite "Tidy title requests" scripts/test-tidy-titles.sh
   suite "Tidy title model" scripts/test-tidy-titles-model.sh
   suite "Emoji label" scripts/test-emoji-label.sh
+  suite "Resize handle cursor (#994)" scripts/test-resize-handle-cursor.sh
   suite "Theme noise" scripts/test-theme-noise.sh
   suite "Chromium window corners" scripts/test-chromium-window-corners.sh
   suite "Tooltip cover (#770)" scripts/test-tooltip-cover.sh
@@ -83,6 +95,7 @@ if [ "${1:-}" != core ]; then
   suite "Key bindings" scripts/test-key-bindings.sh
   suite "Perf recorder" scripts/test-perf.sh
   suite "MCP transport" scripts/test-mcp-transport.sh
+  suite "MCP agent row" scripts/test-mcp-agent-row.sh
   suite "CEF download" python3 Tests/test_cef_download.py
   suite "CEF update check" python3 Tests/test_cef_update_check.py
   suite "Sponsors" python3 Tests/test_sponsors.py

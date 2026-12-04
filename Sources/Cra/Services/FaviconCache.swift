@@ -15,23 +15,31 @@ final class FaviconCache {
     /// FaviconKey.key(for:), for code written before it moved to CraCore (#51).
     static func key(for urlString: String) -> String? { FaviconKey.key(for: urlString) }
 
+    /// The icon under `key`, else under what it falls back to: a tab's own icon not on disk (cleared, or
+    /// saved by an incognito page) shows its section's (#909), then its site's (#211).
     func image(forKey key: String?) -> NSImage? {
         guard let key else { return nil }
+        return FaviconKey.chain(of: key).lazy.compactMap { self.storedImage($0) }.first
+    }
+
+    /// Whether the row reading `key` has its own icon, not only its host's, which any page on the host
+    /// overwrites (#909): a row without asks SiteIconLoader for its section's.
+    func hasOwnImage(forKey key: String?) -> Bool {
+        guard let key else { return false }
+        return FaviconKey.ownKeys(of: key).contains { storedImage($0) != nil }
+    }
+
+    /// What is stored under exactly `key`, in memory or on disk.
+    func storedImage(_ key: String) -> NSImage? {
         if let img = images[key] { return img }
-        if !attemptedDiskLoad.contains(key) {
+        guard !attemptedDiskLoad.contains(key) else { return nil }
             attemptedDiskLoad.insert(key)
-            let file = AppPaths.favicons.appendingPathComponent(Self.fileName(key))
-            if let img = NSImage(contentsOf: file) {
+        guard let img = NSImage(contentsOf: AppPaths.favicons.appendingPathComponent(Self.fileName(key))) else { return nil }
                 images[key] = img
                 return img
             }
-        }
-        // A tab's own icon not on disk (cleared, or saved by an incognito page): the site's (#211).
-        let site = FaviconKey.siteKey(of: key)
-        return site == key ? nil : image(forKey: site)
-    }
 
-    func image(for urlString: String) -> NSImage? { image(forKey: FaviconKey.key(for: urlString)) }
+    func image(for urlString: String) -> NSImage? { image(forKey: FaviconKey.sectionKey(for: urlString)) }
 
     private var dominant: [String: String] = [:]
     private var selectionPalettes: [String: [String]] = [:]
@@ -52,6 +60,27 @@ final class FaviconCache {
         let colors = FavoriteSelectionTint.sample(rgba: pixels, width: size, height: size)
         selectionPalettes[key] = colors
         return colors
+    }
+
+    private var mainColors: [String: String] = [:]
+
+    /// The icon's main colour for the open favorite's rim (Arc's FaviconDominantColorFetcher, #1048),
+    /// cached until the icon changes; nil for an icon without colour of its own.
+    func mainColor(forKey key: String?) -> String? {
+        guard let key else { return nil }
+        if let c = mainColors[key] { return c.isEmpty ? nil : c }
+        guard let image = image(forKey: key),
+              let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        let size = 32
+        var pixels = [UInt8](repeating: 0, count: size * size * 4)
+        guard let context = CGContext(data: &pixels, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
+        else { return nil }
+        context.draw(cg, in: CGRect(x: 0, y: 0, width: size, height: size))
+        let color = FavoriteSelectionTint.mainColor(rgba: pixels, width: size, height: size)
+        mainColors[key] = color ?? ""
+        return color
     }
 
     /// Average colour of the favicon's opaque pixels as "#RRGGBB" (Arc tints
@@ -117,6 +146,7 @@ final class FaviconCache {
         attemptedDiskLoad = []
         dominant = [:]
         selectionPalettes = [:]
+        mainColors = [:]
         glyphTone = [:]
     }
 
@@ -163,6 +193,7 @@ final class FaviconCache {
         glyphTone[key] = nil
         images[key] = image
         selectionPalettes[key] = nil
+        mainColors[key] = nil
         guard persist else { return }
         let file = AppPaths.favicons.appendingPathComponent(Self.fileName(key))
         Self.persistenceQueue.async {

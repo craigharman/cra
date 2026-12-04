@@ -43,7 +43,7 @@ final class ShellView: NSView {
     private(set) var drawnBackdrop: SidebarBackdrop?
     /// System Settings ▸ Accessibility ▸ Display ▸ Reduce transparency (or Increase contrast):
     /// AppKit's materials, and Arc's sidebar, go opaque. The backdrop layer path follows (GitHub #156).
-    private var reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+    private var reduceTransparency = ReduceTransparency.shared.isOn
     var usesBackdropLayer: Bool { (solidBackdrop || vibrantLight && !vibrantDark) && backdropLayer != nil }
     /// Lifts the dark blur toward Arc's mid-grey base before the gradient goes on.
     let vibrancyLift = NSView()
@@ -73,6 +73,10 @@ final class ShellView: NSView {
     let sidePanelHandle = DevToolsResizeHandle()
     /// The panel's width; 0 = no panel.
     var sidePanelWidth: CGFloat = 0 { didSet { if sidePanelWidth != oldValue { needsLayout = true } } }
+    /// Settings ▸ Extensions ▸ Side panels: the header in the card, or above it as in Dia. The page's area moves with it.
+    var sidePanelLook = ExtensionSidePanelLook.headerInCard {
+        didSet { if sidePanelLook != oldValue { sidePanel.look = sidePanelLook; needsLayout = true } }
+    }
     /// The panel page's area (window coordinates), nil while no panel shows.
     var onSidePanelFrame: ((NSRect?) -> Void)?
     /// Reports the dock area (window coordinates) so the DevTools child window follows it.
@@ -157,6 +161,9 @@ final class ShellView: NSView {
     var sidebarVisible = true { didSet { needsLayout = true } }
     var floatingSidebar = false { didSet { needsLayout = true } }
     var contentFullscreen = false { didSet { needsLayout = true } }
+    /// The tab whose page is in full screen: in a split it takes the whole content area and the other panes are out of
+    /// sight until it leaves (SplitPaneLayout.fullscreenPane, #1111).
+    var contentFullscreenTabID: UUID? { didSet { if oldValue != contentFullscreenTabID { needsLayout = true } } }
     /// Settings ▸ "Pages fill the window edge to edge" (GitHub #24): no margin, square cards.
     var edgeToEdge = false { didSet { needsLayout = true } }
     /// Settings ▸ Tabs ▸ "Rounded corners" (Ideas #582): edge to edge, the cards keep their round.
@@ -298,6 +305,34 @@ final class ShellView: NSView {
         return tint.count == 2 ? [tint[0], blur, tint[1]] : [blur]
     }
 
+    /// The blurred capture of what is behind the window, as the sidebar's backdrop draws it; nil without
+    /// CABackdropLayer or CAFilter (or with CRA_FLAGS asking for the material). The now-playing cards under the
+    /// translucent sidebar make their own (NowPlayingFillView).
+    static func makeBehindWindowCapture() -> CALayer? {
+        guard FeatureFlags.current.backdrop == .layer,
+              let cls = NSClassFromString("CABackdropLayer") as? CALayer.Type,
+              case let filters = makeBackdropFilters(), !filters.isEmpty else { return nil }
+        let b = cls.init()
+        b.filters = filters
+        b.setValue(backdropScale, forKey: "scale")
+        b.setValue(true, forKey: "windowServerAware")
+        b.setValue("NSCGSWindowBehindWindowCaptureBackdropGroup", forKey: "groupName")
+        // While the window server rebuilds the capture (activation, a Space switch) the
+        // layer showed the stale, unblurred backdrop: the window behind, sharp (GitHub
+        // #83). NSVisualEffectView's own layer allows a substitute colour for that time.
+        if b.responds(to: NSSelectorFromString("setAllowsSubstituteColor:")) { b.setValue(true, forKey: "allowsSubstituteColor") }
+        return b
+    }
+
+    /// The desktop's tint (CAChameleonLayer) with the material's colour filters, the full-screen sidebar's backdrop
+    /// and the glass now-playing card's there (NowPlayingFillView); nil without the class.
+    static func makeDesktopTint() -> CALayer? {
+        guard let tintClass = NSClassFromString("CAChameleonLayer") as? CALayer.Type else { return nil }
+        let t = tintClass.init()
+        t.filters = makeTintFilters()
+        return t
+    }
+
     /// The hudWindow material's filters on its desktop tint: SDR normalize, saturate 1.6.
     static func makeTintFilters() -> [NSObject] {
         guard let cls = NSClassFromString("CAFilter") as? NSObject.Type else { return [] }
@@ -397,28 +432,13 @@ final class ShellView: NSView {
         // The window server only keeps a behind-window capture live for a layer that is
         // window-server aware in AppKit's capture group (NSVisualEffectView's own settings);
         // without them the blur showed only while the window was redrawing (GitHub #37).
-        if FeatureFlags.current.backdrop == .layer,
-           let cls = NSClassFromString("CABackdropLayer") as? CALayer.Type,
-           case let filters = ShellView.makeBackdropFilters(), !filters.isEmpty {
-            let b = cls.init()
-            b.filters = filters
-            b.setValue(ShellView.backdropScale, forKey: "scale")
-            b.setValue(true, forKey: "windowServerAware")
-            b.setValue("NSCGSWindowBehindWindowCaptureBackdropGroup", forKey: "groupName")
-            // While the window server rebuilds the capture (activation, a Space switch) the
-            // layer showed the stale, unblurred backdrop: the window behind, sharp (GitHub
-            // #83). NSVisualEffectView's own layer allows a substitute colour for that time.
-            if b.responds(to: NSSelectorFromString("setAllowsSubstituteColor:")) { b.setValue(true, forKey: "allowsSubstituteColor") }
+        if let b = ShellView.makeBehindWindowCapture() {
             backdropHost.layer?.addSublayer(b)
             backdropLayer = b
             // AppKit's tint carries the material's colour filters, not the blur (hudWindow). Bare,
             // it skipped the SDR normalize and the saturate: the fullscreen sidebar came out greyer
             // than Arc's, and dark on the display in GitHub #132.
-            if let tintClass = NSClassFromString("CAChameleonLayer") as? CALayer.Type {
-                let t = tintClass.init()
-                t.filters = ShellView.makeTintFilters()
-                desktopTintLayer = t
-            }
+            desktopTintLayer = ShellView.makeDesktopTint()
         }
         dimLayer.backgroundColor = NSColor.black.cgColor
         backdropHost.layer?.addSublayer(dimLayer)
@@ -428,9 +448,8 @@ final class ShellView: NSView {
         backdropHost.isHidden = true
         addSubview(backdropHost)
         Self.logBackdropPath(layer: backdropLayer != nil)
-        NSWorkspace.shared.notificationCenter.addObserver(
-            self, selector: #selector(accessibilityDisplayOptionsChanged),
-            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(accessibilityDisplayOptionsChanged), name: ReduceTransparency.changed, object: nil)
         vibrancyLift.wantsLayer = true
         vibrancyLift.layer?.backgroundColor = NSColor(white: 1, alpha: 0.15).cgColor
         vibrancyLift.isHidden = true
@@ -478,7 +497,7 @@ final class ShellView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     @objc private func accessibilityDisplayOptionsChanged() {
-        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        let reduce = ReduceTransparency.shared.isOn
         guard reduce != reduceTransparency else { return }
         reduceTransparency = reduce
         refreshLift()
@@ -672,6 +691,7 @@ final class ShellView: NSView {
         }
         var layout = SplitPaneLayout(panes: panes, orientation: orientation, containerSize: paneArea(in: bounds).size)
         layout.backingScaleFactor = window?.backingScaleFactor ?? 2
+        layout.fullscreenPane = contentFullscreen ? contentFullscreenTabID : nil
         return layout.compute()
     }
 
@@ -1101,9 +1121,12 @@ final class ShellView: NSView {
         if floating {
             // The floating sidebar hovers over the page; the card does not move (Arc), until a swipe
             // brings the Library in under it.
-            let m = FloatingSidebarGeometry.margin
+            // It rests Arc's 5 pt in, or on the card's edge at a narrower page margin with the card's
+            // corners, its own never cut inside the card's (FloatingSidebarGeometry.rest, cornerRadius).
+            let m = FloatingSidebarGeometry.rest(pageMargin: pageMargin, fillsWindow: fill)
+            let corner = FloatingSidebarGeometry.cornerRadius(rest: m, cardInset: inset, cardRadius: radius)
             return Frames(sidebar: NSRect(x: m, y: m, width: width, height: b.height - 2 * m),
-                          handle: .zero, content: card, cornerRadius: radius, sidebarCorner: 12)
+                          handle: .zero, content: card, cornerRadius: radius, sidebarCorner: corner)
         }
         // Sidebar hidden: Arc keeps the rounded card floating in its inset (measured 25 Oct:
         // card edge 10 pt from the window edge after ⌘S), with a sidebar toggle in the bar.
@@ -1238,6 +1261,9 @@ final class ShellView: NSView {
             if !animatingPanes, let f = layout.frames[c.tabID] {
                 if animated { c.animator().frame = f } else if c.frame != f { c.frame = f }
             }
+            // Out of sight while another pane's page is in full screen (#1111).
+            let hidden = layout.hidden.contains(c.tabID)
+            if c.isHidden != hidden { c.isHidden = hidden }
             c.layoutSubtreeIfNeeded()
         }
         layoutDropRegion(layout, animated: animated)
@@ -1312,6 +1338,19 @@ final class ShellView: NSView {
         // The handle covers the gap and reaches a little into the cards on both sides.
         sidePanelHandle.frame = NSRect(x: f.minX - gap - 3, y: cb.minY, width: gap + 6, height: cb.height)
         onSidePanelFrame?(contentContainer.convert(sidePanel.convert(sidePanel.pageArea.frame, to: contentContainer), to: nil))
+    }
+
+    /// For `cra://debug?sidePanelLook=`: the side panel's look and where its header, card and page are in the content
+    /// area, from its top left (`x,y wxh`), with the card's round and its gap to the panes, e.g. `look=headerAbove
+    /// panel=870,0 360x780 header=870,0 360x40 card=870,40 360x740 page=870,40 360x740 round=6 gap=10`.
+    var sidePanelReadout: String {
+        guard !sidePanel.isHidden else { return "look=\(sidePanelLook.rawValue) shown=0" }
+        let h = contentContainer.bounds.height
+        func box(_ r: NSRect) -> String { String(format: "%.0f,%.0f %.0fx%.0f", r.minX, h - r.maxY, r.width, r.height) }
+        let f = sidePanel.debugFrames(in: contentContainer)
+        let panes = paneCards.filter { !$0.isHidden }.map(\.frame.maxX).max() ?? contentContainer.bounds.minX
+        return "look=\(sidePanelLook.rawValue) panel=\(box(sidePanel.frame)) header=\(box(f.header)) card=\(box(f.card)) "
+            + "page=\(box(f.page)) round=\(String(format: "%.0f", sidePanel.cornerRadius)) gap=\(String(format: "%.0f", sidePanel.frame.minX - panes))"
     }
 
     /// Chrome-style hosting: the status bubble moves into a click-through panel above the
@@ -1579,12 +1618,3 @@ final class ResizeHandleView: NSView {
 }
 
 
-/// Thin vertical grab area on the DevTools divider.
-final class DevToolsResizeHandle: NSView {
-    var onDrag: ((CGFloat) -> Void)?
-    override var mouseDownCanMoveWindow: Bool { false }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeLeftRight) }
-    override func mouseDragged(with event: NSEvent) { onDrag?(event.deltaX) }
-    override func hitTest(_ point: NSPoint) -> NSView? { bounds.contains(convert(point, from: superview)) ? self : nil }
-}

@@ -34,7 +34,9 @@
 #include "extensions/browser/install_approval.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/mojom/manifest.mojom-shared.h"
+#include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h"
+#include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
 #include "chrome/browser/translate/chrome_translate_client.h"
 #include "chrome/common/chrome_isolated_world_ids.h"
@@ -260,6 +262,22 @@ void AutoPictureInPicture(content::WebContents* contents,
   if (!tab || *tab != "hidden") {
     *error = "tab must be hidden or shown";
     return;
+  }
+  // Cra asked its own switch before it hid the tab (Settings and the site controls' Automatic Picture-in-Picture):
+  // Chrome's own "Allow this time / Allow on every visit / Don't allow" over the Picture in Picture window would ask
+  // again, and Arc asks nothing (#943). A site Chrome still asks about is allowed; one blocked in chrome://settings
+  // stays blocked.
+  const GURL url = contents->GetLastCommittedURL();
+  HostContentSettingsMap* settings =
+      HostContentSettingsMapFactory::GetForProfile(contents->GetBrowserContext());
+  if (settings && url.is_valid() &&
+      settings->GetContentSetting(url, url, ContentSettingsType::AUTO_PICTURE_IN_PICTURE) == CONTENT_SETTING_ASK) {
+    settings->SetContentSettingDefaultScope(url, url, ContentSettingsType::AUTO_PICTURE_IN_PICTURE,
+                                            CONTENT_SETTING_ALLOW);
+  }
+  if (settings && url.is_valid()) {
+    ContentSetting now = settings->GetContentSetting(url, url, ContentSettingsType::AUTO_PICTURE_IN_PICTURE);
+    result->Set("chromeSetting", now == CONTENT_SETTING_ALLOW ? "allow" : now == CONTENT_SETTING_BLOCK ? "block" : "ask");
   }
   result->Set("pictureInPicture", PictureInPictureWindowManager::GetInstance()->GetWebContents() == contents);
   result->Set("asked", helper->CraOnTabHidden());
@@ -747,6 +765,13 @@ PageSession::~PageSession() {
 }
 
 void PageSession::Send(const std::string& method, const std::string& params_json, ProtocolReply reply) {
+  // The page's host moved (a prerendered page shown in the tab): what waits on the old one gets no answer, and the
+  // call goes to the page's host (crash-page-enable-no-host).
+  if (LostItsPage()) {
+    scoped_refptr<content::DevToolsAgentHost> old = host_;
+    AgentHostClosed(old.get());
+    old->DetachClient(this);
+  }
   const int id = ++next_id_;
   pending_[@(id)] = [reply copy];
   if (method == "Cra.installFromWebStore") {
@@ -797,6 +822,84 @@ void PageSession::Send(const std::string& method, const std::string& params_json
   std::string message = "{\"id\":" + std::to_string(id) + ",\"method\":\"" + method +
                         "\",\"params\":" + (params_json.empty() ? std::string("{}") : params_json) + "}";
   host_->DispatchProtocolMessage(this, base::as_byte_span(message));
+}
+
+namespace {
+
+// The new client of DisconnectPageHost: one Page.enable, its answer, then it leaves. Enabled on no page, Chrome passes
+// the call to a renderer that is no longer there, so no answer comes: that's the end too.
+class DisconnectedHostClient : public content::DevToolsAgentHostClient {
+ public:
+  DisconnectedHostClient(scoped_refptr<content::DevToolsAgentHost> host, void (^done)(NSString*))
+      : host_(std::move(host)), done_([done copy]) {}
+
+  void Start() {
+    if (!host_->AttachClient(this)) {
+      Finish(@"not attached");
+      return;
+    }
+    constexpr std::string_view kEnable = R"({"id":1,"method":"Page.enable","params":{}})";
+    base::WeakPtr<DisconnectedHostClient> alive = weak_factory_.GetWeakPtr();
+    host_->DispatchProtocolMessage(this, base::as_byte_span(kEnable));
+    if (alive) {
+      base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+          FROM_HERE,
+          base::BindOnce(
+              [](base::WeakPtr<DisconnectedHostClient> client) {
+                if (client) {
+                  client->Finish(@"no answer");
+                }
+              },
+              alive),
+          base::Seconds(2));
+    }
+  }
+
+  void DispatchProtocolMessage(content::DevToolsAgentHost* host, base::span<const uint8_t> message) override {
+    std::string_view text(reinterpret_cast<const char*>(message.data()), message.size());
+    std::optional<base::DictValue> dict = base::JSONReader::ReadDict(text, base::JSON_PARSE_RFC);
+    if (dict && dict->FindInt("id") == 1) {
+      const base::Value* error = dict->Find("error");
+      const base::Value* result = dict->Find("result");
+      Finish(error ? JSON(*error) : (result ? JSON(*result) : @"{}"));
+    }
+  }
+  void AgentHostClosed(content::DevToolsAgentHost* host) override { Finish(@"host closed"); }
+
+  ~DisconnectedHostClient() override { host_->DetachClient(this); }
+
+ private:
+  void Finish(NSString* answer) {
+    if (!done_) {
+      return;
+    }
+    void (^done)(NSString*) = done_;
+    done_ = nil;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      done(answer);
+    });
+    base::SingleThreadTaskRunner::GetCurrentDefault()->DeleteSoon(FROM_HERE, this);
+  }
+
+  scoped_refptr<content::DevToolsAgentHost> host_;
+  void (^done_)(NSString*);
+  base::WeakPtrFactory<DisconnectedHostClient> weak_factory_{this};
+};
+
+}  // namespace
+
+void DisconnectPageHost(content::WebContents* contents, void (^done)(NSString* answer)) {
+  scoped_refptr<content::DevToolsAgentHost> host = content::DevToolsAgentHost::GetOrCreateFor(contents);
+  if (!host) {
+    done(@"no host");
+    return;
+  }
+  host->DisconnectWebContents();
+  (new DisconnectedHostClient(std::move(host), done))->Start();
+}
+
+bool PageSession::LostItsPage() const {
+  return host_ && contents_ && host_ != content::DevToolsAgentHost::GetOrCreateFor(contents_);
 }
 
 void PageSession::Answer(int id, NSString* result, NSString* error) {

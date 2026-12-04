@@ -38,6 +38,7 @@
 #                               process
 #   expect-log <regex>          a line Cra logged (cra.log, the engine's chromium.log or stdout), ${WS}'s "ws open" /
 #                               "ws closed", or a request the fixture server answered ("GET /page.html?n=1 HTTP/1.1")
+#   expect-file <file> <regex>  a line in a file written to the scenario's data folder
 #   reject-log <regex>          no such line logged so far
 #   snapshot <View[,n]> <name>  the nth visible view of that class drawn to PNG and compared with
 #                               Tests/Snapshots/<name>.png (CRA_SNAPSHOT_RECORD=1 records it)
@@ -55,8 +56,11 @@
 #                               them, or macOS's own files opened before Chromium starts, leave them: where Chrome's
 #                               --remote-debugging-pipe has to go (#752)
 #   home                        a throwaway home folder, so downloads stay out of ~/Downloads
+#   data-symlink                Cra's data folder given as a symbolic link to it (a folder moved to another disk, #906)
 #   crash-report <file>         copied into the throwaway home's Library/Logs/DiagnosticReports
 #                               before launch, as macOS leaves one (needs home)
+#   home-file <file> <path>     copied to that path in the throwaway home before launch, keeping its mode, as an app
+#                               installs a helper there (Claude Code's .claude/chrome/chrome-native-host) (needs home)
 #   cover                       another app's window over the browser window, right above it in the window order
 #                               (scripts/cover-window/cover.m); ${COVER} is its pid, for cra://debug?yieldTo=${COVER}
 #   cover at <x,y,w,h>          the same app, its window at that frame (as cra://debug?littleFrame=) instead, clear of
@@ -70,7 +74,7 @@
 #   click toolbar-empty double  a real double click the same way on the focused page's toolbar where no button is (#685)
 #   click page-top double       the same 5 pt into the focused page's top (#685)
 #   click sidebar-empty         a real click the same way on the docked sidebar's empty space, under its rows (#722)
-#   click row <id> [move]       a real click the same way on the middle of the sidebar row for that item; with `move`
+#   click row <id> [move]       a real click the same way on the middle of the sidebar row (or favorite) for that item; with `move`
 #                               the pointer only moves there, as a hand rests it on the row (#743)
 #   click bar-delete <text>     a real click the same way on the ✕ of the open command bar's row whose address holds
 #                               <text>, after selecting that row (#779)
@@ -83,7 +87,8 @@
 #                               recorder's "launch failed" then counts as no crash)
 #   ends-a-page                the scenario ends a page's process itself (Task Manager's End task, #855): a renderer
 #                               the recorder saw "killed" then counts as no crash
-#   requires screen
+#   requires screen            takes over the screen (CRA_SCENARIO_SCREEN=1); cra://debug?activate=1 there also brings the
+#                               copy forward from outside (scripts/front-app/front.m), which Cra can't do over the app in use
 #   port <n>                   serve ${PAGE} on a fixed port (snapshots show the address)
 # The fixture server answers an address with ?delay=<s> (or &delay=<s>) that many seconds late, and /auth with an
 # HTTP sign-in (401 Basic) until the browser sends a user name and password, and /redirect?to=<path> with a 302 there.
@@ -94,7 +99,8 @@
 # http://nts.live:<port>, a recognized music host, for a scenario whose `arg` maps the name to
 # 127.0.0.1), ${EXTENSION_ID} (Tests/Fixtures/Extension) and
 # ${WS}, a WebSocket server on 127.0.0.1 that keeps every connection open (ws://127.0.0.1:<port>), and
-# ${SIDE_PANEL_EXTENSION_ID} (Tests/Fixtures/SidePanelExtension) and ${DOWNLOAD_EXTENSION_ID}
+# ${SIDE_PANEL_EXTENSION_ID} (Tests/Fixtures/SidePanelExtension) and ${SIDE_PANEL_TABS_EXTENSION_ID}
+# (Tests/Fixtures/SidePanelTabsExtension) and ${DOWNLOAD_EXTENSION_ID}
 # (Tests/Fixtures/DownloadExtension) and ${WEB_STORE_COPY_ID} (Tests/Fixtures/WebStoreCopy) and
 # ${TABS_CREATE_EXTENSION_ID} (Tests/Fixtures/TabsCreateExtension) and ${TABS_QUERY_EXTENSION_ID}
 # (Tests/Fixtures/TabsQueryExtension) and ${CAPTURE_EXTENSION_ID} (Tests/Fixtures/CaptureExtension) and
@@ -104,12 +110,15 @@
 # that never ends), and ${TRICKLE}, one that answers with a 10 MB file to save, sends the first
 # 64 KB and holds the rest back (a download that stays in progress).
 set -uo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 ROOT="$PWD"
+# shellcheck source=scenario-files.sh
+source "$ROOT/scripts/scenario-files.sh"
 APP="${CRA_APP:-$ROOT/build/Cra.app}"
 FIXTURES="$ROOT/Tests/Fixtures"
 EXTENSION_ID="$(cat "$FIXTURES/Extension/ID")"
 SIDE_PANEL_EXTENSION_ID="$(cat "$FIXTURES/SidePanelExtension/ID")"
+SIDE_PANEL_TABS_EXTENSION_ID="$(cat "$FIXTURES/SidePanelTabsExtension/ID")"
 DOWNLOAD_EXTENSION_ID="$(cat "$FIXTURES/DownloadExtension/ID")"
 WEB_STORE_COPY_ID="$(cat "$FIXTURES/WebStoreCopy/ID")"
 # A Chrome Web Store extension's folder copy, as Cra imports one (#660).
@@ -181,7 +190,7 @@ fi
 # snapshots: every scenario with a snapshot line, one at a time (some serve their pages on a fixed port), with
 # CRA_SNAPSHOTS=strict and CRA_BUDGETS=report: a snapshot that differs from Tests/Snapshots, or couldn't be compared,
 # fails; budgets are only noted. References are 2x, so the copies open on a 2x display: CRA_TEST_SCREEN when it
-# names one, else the first one connected, else the virtual 2x "Cra Test Display" (scripts/test-display.sh), taken
+# names one, else the first one connected, else the virtual 2x "Cra Test Display" (scripts/virtual-display.sh), taken
 # away afterwards. What scripts/release.sh runs after the web features: component-snapshots broke on main when
 # PR #678 gave the Arc fixture its icons (22 Nov 2026), and nothing ran it. build/scenarios/snapshots.txt says how it went.
 if [ "${1:-}" = "snapshots" ]; then
@@ -193,24 +202,14 @@ if [ "${1:-}" = "snapshots" ]; then
   if [ -n "${CRA_TEST_SCREEN:-}" ] && grep -qiF -- "$CRA_TEST_SCREEN" <<< "$screens"; then SCREEN="$CRA_TEST_SCREEN"
   elif [ -n "$screens" ]; then SCREEN="$(head -1 <<< "$screens")"
   else
-    scripts/test-display.sh >/dev/null || { echo "snapshots: no 2x display, and macOS wouldn't make the virtual one"; exit 2; }
+    scripts/virtual-display.sh >/dev/null || { echo "snapshots: no 2x display, and macOS wouldn't make the virtual one"; exit 2; }
     VDISPLAY="$(cat build/vdisplay.pid)"; SCREEN="Cra Test Display"
     trap 'kill "$VDISPLAY" 2>/dev/null' EXIT
   fi
   # A failure runs once more: sidebar-parity's dark tiles drew a pixel apart once in about ten runs (22 Nov 2026),
   # where a real change (a fixture's new icons) fails every time. One that passed only the second time is listed.
   failed=() passed=() flaky=()
-  one() { CRA_TEST_SCREEN="$SCREEN" CRA_SNAPSHOTS=strict CRA_BUDGETS=report "$0" "$1" > "build/scenarios/$1.out" 2>&1; }
-  for f in $(grep -l '^snapshot ' Tests/Scenarios/*.scenario); do
-    n="$(basename "$f" .scenario)"
-    # Fork: CRA_SKIP_SCENARIOS leaves these out too (release.yml says why).
-    if [[ " ${CRA_SKIP_SCENARIOS:-} " == *" $n "* ]]; then echo "snapshots: $n left out (CRA_SKIP_SCENARIOS)"; continue; fi
-    if one "$n"; then passed+=("$n")
-    else
-      cp "build/scenarios/$n.out" "build/scenarios/$n.first.out"
-      if one "$n"; then passed+=("$n"); flaky+=("$n"); else failed+=("$n"); fi
-    fi
-  done
+  CRA_TEST_SCREEN="$SCREEN" CRA_SNAPSHOTS=strict CRA_BUDGETS=report run_snapshots Tests/Scenarios build/scenarios "$0"
   APP_FOR_REPORT="${CRA_APP:-$ROOT/build/Cra.app}"
   {
     echo "snapshots on $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_FOR_REPORT/Contents/Info.plist" 2>/dev/null || echo '?')" \
@@ -241,7 +240,9 @@ OUT="$ROOT/build/scenarios/$NAME${CRA_FLAGS:+-${CRA_FLAGS//[^a-z]/}}"
 rm -rf "$OUT" && mkdir -p "$OUT"
 # replace-app replaces the app it runs, so that is a copy of the build.
 if grep -q '^replace-app' "$FILE"; then
-  mkdir -p "$OUT/app" && cp -c -R "$APP" "$OUT/app/Cra.app" || { echo "No copy of $APP"; exit 2; }
+  if ! mkdir -p "$OUT/app" || ! cp -c -R "$APP" "$OUT/app/Cra.app"; then
+    echo "No copy of $APP"; exit 2
+  fi
   APP="$OUT/app/Cra.app"; EXE="$APP/Contents/MacOS/$(basename "$EXE")"
 fi
 # The physical path: /tmp is a link to /private/tmp, and CEF takes a profile's folder for one
@@ -266,6 +267,13 @@ if grep -q '^home$' "$FILE"; then
   mkdir -p "$DATA/home/Downloads"
   app_env+=(CFFIXED_USER_HOME="$DATA/home")
 fi
+# data-symlink: Cra is given a symbolic link to its data folder, as when the folder was moved to another disk and a
+# link left in its place (#906).
+APP_DATA="$DATA"
+if grep -q '^data-symlink$' "$FILE"; then
+  APP_DATA="$OUT/data-link"
+  rm -f "$APP_DATA" && ln -s "$DATA" "$APP_DATA"
+fi
 # Past onboarding, and nothing taken from this Mac's Arc (its toolbar default) unless asked.
 if ! grep -q '^fresh' "$FILE" && [ ! -f "$DATA/settings.json" ]; then
   echo '{"hasSeenImportPrompt": true, "toolbarDefaultMigrated": true, "showToolbar": false}' > "$DATA/settings.json"
@@ -273,11 +281,17 @@ fi
 # ${PAGE} is on 127.0.0.1, which starts in Developer Mode as in Arc (#228). Runs start with it
 # turned off, as after ⌃D, so pages show the normal bar; a seeded settings.json that names
 # disabledDefaultDeveloperHosts keeps its own.
+# Auto-archive starts off too: a seeded tab's date is fixed and the clock isn't, so twelve hours after a
+# scenario was written the launch's archive pass took its Today tabs and their rows were gone
+# (split-without-panes, sidebar-option-click-split). A settings.json that names autoArchive,
+# autoArchiveEnabled or profileAutoArchive keeps its own.
 if [ -f "$DATA/settings.json" ]; then
   python3 -I -c '
 import json, sys
 p = sys.argv[1]; s = json.load(open(p))
 s.setdefault("disabledDefaultDeveloperHosts", ["127.0.0.1"])
+if not {"autoArchive", "autoArchiveEnabled", "profileAutoArchive"} & s.keys():
+    s["autoArchiveEnabled"] = False
 json.dump(s, open(p, "w"))' "$DATA/settings.json"
 fi
 
@@ -297,7 +311,7 @@ budget_problem() {
 FIXED_PORT=$(sed -n 's/^port \([0-9]*\).*/\1/p' "$FILE" | head -1)
 # Not `python3 -m http.server`: it looks up 127.0.0.1's name before it says its port, and on a CI
 # runner that lookup outlasted the wait for every scenario after the first (nightly, 3–6 Nov).
-python3 -I -u -c '
+python3 -I -u - "$FIXTURES/Pages" "${FIXED_PORT:-0}" "$OUT/posts" >"$OUT/server.log" 2>&1 <<'PYTHON' &
 import functools, http.server, os, socketserver, sys
 class Server(http.server.ThreadingHTTPServer):
     def server_bind(self):
@@ -362,7 +376,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
 s = Server(("127.0.0.1", int(sys.argv[2])), functools.partial(Handler, directory=sys.argv[1]))
 print(f"Serving HTTP on 127.0.0.1 port {s.server_address[1]}", flush=True)
-s.serve_forever()' "$FIXTURES/Pages" "${FIXED_PORT:-0}" "$OUT/posts" >"$OUT/server.log" 2>&1 &
+s.serve_forever()
+PYTHON
 SERVER=$!
 disown "$SERVER"  # killed at the end without a "Terminated" line
 for _ in $(seq 1 300); do PORT=$(sed -n 's/.*port \([0-9]*\).*/\1/p' "$OUT/server.log" | head -1); [ -n "$PORT" ] && break; sleep 0.1; done
@@ -441,7 +456,7 @@ WS_SERVER=$!
 disown "$WS_SERVER"
 for _ in $(seq 1 50); do WS_PORT=$(head -1 "$OUT/ws.log"); [ -n "$WS_PORT" ] && break; sleep 0.1; done
 WS="ws://127.0.0.1:${WS_PORT:?WebSocket server did not start}"
-expand() { local s="$1"; s="${s//\$\{FIXTURES\}/$FIXTURES}"; s="${s//\$\{ORIGIN\}/$ORIGIN}"; s="${s//\$\{PAGE\}/$PAGE}"; s="${s//\$\{WEBKIT\}/$WEBKIT}"; s="${s//\$\{MUSIC\}/$MUSIC}"; s="${s//\$\{LOCALNET\}/$LOCALNET}"; s="${s//\$\{STALL\}/$STALL}"; s="${s//\$\{TRICKLE\}/$TRICKLE}"; s="${s//\$\{WS\}/$WS}"; s="${s//\$\{COVER\}/${COVER:-}}"; s="${s//\$\{EXTENSION_ID\}/$EXTENSION_ID}"; s="${s//\$\{SIDE_PANEL_EXTENSION_ID\}/$SIDE_PANEL_EXTENSION_ID}"; s="${s//\$\{DOWNLOAD_EXTENSION_ID\}/$DOWNLOAD_EXTENSION_ID}"; s="${s//\$\{WEB_STORE_COPY_ID\}/$WEB_STORE_COPY_ID}"; s="${s//\$\{STORE_COPY_EXTENSION_ID\}/$STORE_COPY_EXTENSION_ID}"; s="${s//\$\{TABS_CREATE_EXTENSION_ID\}/$TABS_CREATE_EXTENSION_ID}"; s="${s//\$\{TABS_QUERY_EXTENSION_ID\}/$TABS_QUERY_EXTENSION_ID}"; s="${s//\$\{CAPTURE_EXTENSION_ID\}/$CAPTURE_EXTENSION_ID}"; s="${s//\$\{POPUP_CONTEXT_EXTENSION_ID\}/$POPUP_CONTEXT_EXTENSION_ID}"; s="${s//\$\{COMMANDS_EXTENSION_ID\}/$COMMANDS_EXTENSION_ID}"; printf '%s' "$s"; }
+expand() { local s="$1"; s="${s//\$\{FIXTURES\}/$FIXTURES}"; s="${s//\$\{ORIGIN\}/$ORIGIN}"; s="${s//\$\{PAGE\}/$PAGE}"; s="${s//\$\{WEBKIT\}/$WEBKIT}"; s="${s//\$\{MUSIC\}/$MUSIC}"; s="${s//\$\{LOCALNET\}/$LOCALNET}"; s="${s//\$\{STALL\}/$STALL}"; s="${s//\$\{TRICKLE\}/$TRICKLE}"; s="${s//\$\{WS\}/$WS}"; s="${s//\$\{COVER\}/${COVER:-}}"; s="${s//\$\{EXTENSION_ID\}/$EXTENSION_ID}"; s="${s//\$\{SIDE_PANEL_EXTENSION_ID\}/$SIDE_PANEL_EXTENSION_ID}"; s="${s//\$\{SIDE_PANEL_TABS_EXTENSION_ID\}/$SIDE_PANEL_TABS_EXTENSION_ID}"; s="${s//\$\{DOWNLOAD_EXTENSION_ID\}/$DOWNLOAD_EXTENSION_ID}"; s="${s//\$\{WEB_STORE_COPY_ID\}/$WEB_STORE_COPY_ID}"; s="${s//\$\{STORE_COPY_EXTENSION_ID\}/$STORE_COPY_EXTENSION_ID}"; s="${s//\$\{TABS_CREATE_EXTENSION_ID\}/$TABS_CREATE_EXTENSION_ID}"; s="${s//\$\{TABS_QUERY_EXTENSION_ID\}/$TABS_QUERY_EXTENSION_ID}"; s="${s//\$\{CAPTURE_EXTENSION_ID\}/$CAPTURE_EXTENSION_ID}"; s="${s//\$\{POPUP_CONTEXT_EXTENSION_ID\}/$POPUP_CONTEXT_EXTENSION_ID}"; s="${s//\$\{COMMANDS_EXTENSION_ID\}/$COMMANDS_EXTENSION_ID}"; printf '%s' "$s"; }
 # AppKit asks "reopen windows?" after a test copy was killed, and that modal blocks every command;
 # Cra restores its own windows from windows.json, so AppKit's restoration is off.
 app_args=(-ApplePersistenceIgnoreState YES)
@@ -449,11 +464,12 @@ while read -r _ a; do app_args+=("$(expand "$a")"); done < <(grep '^arg ' "$FILE
 while read -r _ f; do mkdir -p "$DATA/Extensions" && cp -R "$(expand "$f")" "$DATA/Extensions/"; done < <(grep '^extension ' "$FILE")
 while read -r _ f; do cp -R "$(expand "$f")/." "$DATA/"; done < <(grep '^profile ' "$FILE")
 while read -r _ f; do mkdir -p "$DATA/home/Library/Logs/DiagnosticReports" && cp "$(expand "$f")" "$DATA/home/Library/Logs/DiagnosticReports/"; done < <(grep '^crash-report ' "$FILE")
-for i in "${!app_env[@]}"; do app_env[$i]="$(expand "${app_env[$i]}")"; done
+while read -r _ f to; do mkdir -p "$(dirname "$DATA/home/$to")" && cp -p "$(expand "$f")" "$DATA/home/$to"; done < <(grep '^home-file ' "$FILE")
+for i in "${!app_env[@]}"; do app_env[i]="$(expand "${app_env[i]}")"; done
 
 # hold-fds: this shell holds 3 and 4 open while it starts Cra, so Cra inherits them (#752).
 grep -q '^hold-fds' "$FILE" && exec 3</dev/null 4</dev/null
-CRA_DATA_DIR="$DATA" CRA_COMMAND_FILE="$CMD" CRA_HITCH_LOG="$HITCH" CRA_TEST_BACKGROUND=1 CRA_WEBKIT_HOSTS=localhost \
+CRA_DATA_DIR="$APP_DATA" CRA_COMMAND_FILE="$CMD" CRA_HITCH_LOG="$HITCH" CRA_TEST_BACKGROUND=1 CRA_WEBKIT_HOSTS=localhost \
   CRA_ARC_DIR="$FIXTURES/Arc" CRA_FLAGS="${CRA_FLAGS:-}" \
   "${app_env[@]}" "$EXE" ${app_args[@]+"${app_args[@]}"} >"$OUT/stdout.log" 2>&1 &
 PID=$!
@@ -484,10 +500,37 @@ helpers() { pgrep -P "$PID" 2>/dev/null | wc -l | tr -d ' '; }
 # Cra's renderer processes, as Chrome names them on their command lines.
 renderers() {
   local n=0 c
-  for c in $(pgrep -P "$PID" 2>/dev/null); do ps -ww -o command= -p "$c" | grep -q -- '--type=renderer' && n=$((n + 1)); done
+  for c in $(pgrep -P "$PID" 2>/dev/null); do
+    grep -q -- '--type=renderer' < <(ps -ww -o command= -p "$c") && n=$((n + 1))
+  done
   echo "$n"
 }
 alive() { kill -0 "$PID" 2>/dev/null; }
+
+# The recorder and hitch log both start over with Cra. Compare each pair while its process is alive.
+check_recorded_stalls() {
+  local report="$1" hitch comparison seen mismatch
+  send "cra://debug?perfReport=$report"
+  for _ in $(seq 1 25); do [ -s "$report" ] && break; sleep 0.2; done
+  if [ ! -s "$report" ]; then problem "no ${report##*/} from the performance recorder"; return 1; fi
+  if ! hitch=$(awk '$2 == "stall" && $3 >= 250 { n++ } END { print n + 0 }' "$HITCH"); then
+    problem "could not read the hitch log for pid $PID"; return 1
+  fi
+  if ! comparison=$(python3 -I - "$report" "$hitch" <<'PY'
+import json, sys
+with open(sys.argv[1]) as report:
+    main = json.load(report)["mainThread"]
+seen = main["freezes"] + main["outsideFreezes"]
+hitch = int(sys.argv[2])
+print(seen, int(abs(seen - hitch) > max(2, hitch // 5)))
+PY
+  ); then problem "could not read recorder stalls from ${report##*/}"; return 1; fi
+  read -r seen mismatch <<< "$comparison"
+  echo "  stalls ≥250 ms (pid $PID): recorder $seen, HitchMonitor $hitch"
+  if [ "$mismatch" = 1 ]; then
+    budget_problem "the recorder counted $seen stalls of 250 ms or more, HitchMonitor $hitch (pid $PID)"
+  fi
+}
 
 # Ready once Cra reads the command file (it empties the file when it starts reading).
 ready() {
@@ -498,20 +541,33 @@ ready "$PID" || problem "Cra did not start reading commands in 30 s"
 sleep 2
 
 PACE=0.2
-RSS_BUDGET=1500 MAXSTALL=1500 STALLS50=10 STALLS16= LAUNCHSTALL=1000 PERFCPU=0.1
+RSS_BUDGET=1500 MAXSTALL=1500 STALLS50=10 STALLS16='' LAUNCHSTALL=1000 PERFCPU=0.1
 BASELINE=""
 
 # shellcheck source=scenario-line.sh
 source "$ROOT/scripts/scenario-line.sh"
-echo "$NAME (pid $PID, logs in ${OUT#$ROOT/})"
+# shellcheck source=scenario-stalls.sh
+source "$ROOT/scripts/scenario-stalls.sh"
+echo "$NAME (pid $PID, logs in ${OUT#"$ROOT"/})"
 while IFS= read -r raw || [ -n "$raw" ]; do
   line="$(scenario_line "$raw")" || continue
   line="$(expand "$line")"
   [ -z "$line" ] && continue
   alive || { problem "Cra exited during: $line"; break; }
-  set -f; set -- $line; set +f
+  read -r -a words <<< "$line"
+  set -- "${words[@]}"
   case "$1" in
-    cra://*) send "$line"; sleep "$PACE" ;;
+    cra://*)
+      send "$line"; sleep "$PACE"
+      # Cra can't take the front from the app in use on macOS 14 and later, so in a scenario that takes the screen the
+      # copy is brought forward from outside, as a person's click does (scripts/front-app/front.m). Only there: a copy
+      # kept in the background stays behind.
+      if [ "$line" = "cra://debug?activate=1" ] && grep -q '^requires screen' "$FILE"; then
+        [ -x "$OUT/front" ] || clang -fobjc-arc -framework AppKit -framework ApplicationServices "$ROOT/scripts/front-app/front.m" \
+          -o "$OUT/front" 2>"$OUT/front-build.log"
+        if [ -x "$OUT/front" ]; then out=$("$OUT/front" "$PID") || echo "  activate: $out"
+        else problem "the front helper did not build (front-build.log)"; fi
+      fi ;;
     wait) sleep "$2" ;;
     pace) PACE="$2" ;;
     repeat)
@@ -538,6 +594,7 @@ while IFS= read -r raw || [ -n "$raw" ]; do
       count_faults
       # The next Cra starts its hitch log afresh: keep this one's.
       { cat "$HITCH" 2>/dev/null; echo "0 relaunch"; } >> "$OUT/hitch.earlier"
+      check_recorded_stalls "$OUT/perf-$PID.json"
       old="$PID"; send "${2:-cra://debug?relaunch=1}"
       PID=""
       for _ in $(seq 1 200); do
@@ -557,6 +614,13 @@ while IFS= read -r raw || [ -n "$raw" ]; do
     reject-log)
       shift; re="$*"
       ! grep -Eq "$re" "$DATA"/cra*.log "$OUT/stdout.log" "$OUT/ws.log" "$OUT/server.log" 2>/dev/null || problem "a log line matching: $re" ;;
+    expect-file)
+      file="$2"; shift 2; re="$*"; found=""
+      for _ in $(seq 1 150); do
+        [[ "$DATA/$file" -nt "$STARTED" ]] && grep -Eq -- "$re" "$DATA/$file" && { found=1; break; }
+        sleep 0.2
+      done
+      [ -n "$found" ] || problem "no line in $file matching: $re" ;;
     snapshot)
       shot="$OUT/snapshots/$3.png"; ref="$ROOT/Tests/Snapshots/$3.png"
       # A name shot twice (before and after a relaunch) must not find the first file and stop waiting.
@@ -590,7 +654,11 @@ while IFS= read -r raw || [ -n "$raw" ]; do
         if [ "${2:-}" = "at" ]; then "$OUT/cover" "$PID" "$3" >"$OUT/cover.log" 2>&1 & COVER=$!
         else "$OUT/cover" "$PID" >"$OUT/cover.log" 2>&1 & COVER=$!; fi
         for _ in $(seq 1 50); do grep -q '^covering' "$OUT/cover.log" && break; sleep 0.2; done
-        grep -q '^covering' "$OUT/cover.log" && echo "  $(head -1 "$OUT/cover.log")" || problem "no cover window: $(cat "$OUT/cover.log")"
+        if grep -q '^covering' "$OUT/cover.log"; then
+          echo "  $(head -1 "$OUT/cover.log")"
+        else
+          problem "no cover window: $(cat "$OUT/cover.log")"
+        fi
       fi ;;
     bystander)
       [ -x "$OUT/cover" ] || clang -fobjc-arc -framework AppKit "$ROOT/scripts/cover-window/cover.m" -o "$OUT/cover" 2>"$OUT/cover-build.log"
@@ -598,7 +666,11 @@ while IFS= read -r raw || [ -n "$raw" ]; do
       else
         "$OUT/cover" "$PID" >"$OUT/bystander.log" 2>&1 & BYSTANDER=$!
         for _ in $(seq 1 50); do grep -q '^covering' "$OUT/bystander.log" && break; sleep 0.2; done
-        grep -q '^covering' "$OUT/bystander.log" && echo "  bystander $(head -1 "$OUT/bystander.log")" || problem "no bystander window: $(cat "$OUT/bystander.log")"
+        if grep -q '^covering' "$OUT/bystander.log"; then
+          echo "  bystander $(head -1 "$OUT/bystander.log")"
+        else
+          problem "no bystander window: $(cat "$OUT/bystander.log")"
+        fi
       fi ;;
     click)
       case "${2:-}" in
@@ -623,7 +695,10 @@ while IFS= read -r raw || [ -n "$raw" ]; do
         sleep 0.2
       done
       case "$xy" in
-        [0-9]*" "[0-9]*) out=$("$OUT/click" "$PID" $xy $count) || problem "click $2: $out"; echo "  $out" ;;
+        [0-9]*" "[0-9]*)
+          read -r -a coordinates <<< "$xy"
+          out=$("$OUT/click" "$PID" "${coordinates[@]}" "$count") || problem "click $2: $out"
+          echo "  $out" ;;
         *) problem "click $2: nowhere to click (${xy:-no answer})" ;;
       esac ;;
     bare-helper)
@@ -657,7 +732,7 @@ while IFS= read -r raw || [ -n "$raw" ]; do
       fi
       rm -rf "$APP" && mv "$next" "$APP"
       echo "  Cra.app replaced by $version${2:+ on another Chrome}" ;;
-    fresh|requires|port|seed|env|arg|extension|profile|home|crash-report|hold-fds|ends-a-page) ;;
+    fresh|requires|port|seed|env|arg|extension|profile|home|home-file|data-symlink|crash-report|hold-fds|ends-a-page) ;;
     *) problem "unknown scenario line: $line" ;;
   esac
 done < "$FILE"
@@ -677,13 +752,8 @@ if alive; then
 else
   problem "Cra is not running at the end"
 fi
-# Stalls after a snapshot command are the snapshot being drawn, not the app.
-read -r launch maxstall over50 over16 < <(cat "$OUT/hitch.earlier" "$HITCH" 2>/dev/null | awk '$2 == "relaunch" { started = 0 }
-  $2 == "mark" { started = 1; shooting = ($3 ~ /snapshot=/) }
-  $2 == "stall" && shooting { next }
-  $2 == "stall" && !started { if ($3 > l) l = $3 }
-  $2 == "stall" && started { if ($3 > m) m = $3; if ($3 > 50) n++; if ($3 > 16) f++ }
-  END { printf "%d %d %d %d\n", l, m, n, f }' || echo "0 0 0 0")
+# Start-up, then what counts from the first command (scenario-stalls.sh).
+read -r launch maxstall over50 over16 < <(cat "$OUT/hitch.earlier" "$HITCH" 2>/dev/null | scenario_stalls || echo "0 0 0 0")
 echo "  stalls: start-up ${launch} ms (budget ${LAUNCHSTALL}); then longest ${maxstall} ms, ${over50} over 50 ms (budget ${MAXSTALL} ms, ${STALLS50})"
 [ "${launch:-0}" -le "$LAUNCHSTALL" ] || budget_problem "a ${launch} ms main-thread stall at start-up, budget ${LAUNCHSTALL} ms"
 [ "${maxstall:-0}" -le "$MAXSTALL" ] || budget_problem "a ${maxstall} ms main-thread stall, budget ${MAXSTALL} ms"
@@ -693,35 +763,29 @@ if [ -n "$STALLS16" ]; then
   [ "${over16:-0}" -le "$STALLS16" ] || budget_problem "${over16} stalls over 16 ms, budget ${STALLS16}"
 fi
 
-# The performance recorder (#91): what it costs, and whether it saw the stalls HitchMonitor saw.
-if alive; then
-  send "cra://debug?perfReport=$OUT/perf.json"
-  for _ in $(seq 1 25); do [ -s "$OUT/perf.json" ] && break; sleep 0.2; done
-  hitch250=$(cat "$OUT/hitch.earlier" "$HITCH" 2>/dev/null | awk '$2 == "stall" && $3 >= 250 { n++ } END { print n + 0 }')
-  if [ ! -s "$OUT/perf.json" ]; then problem "no perf.json from the performance recorder"
-  else
-    other_chrome=$(grep -c '^replace-app chrome' "$FILE")
-    ends_a_page=$(grep -c '^ends-a-page' "$FILE")
-    verdict=$(python3 -I - "$OUT/perf.json" "$PERFCPU" "$hitch250" "$other_chrome" "$ends_a_page" <<'PY'
+# Check the final launch and its recorder cost and page terminations (#91).
+if alive; then check_recorded_stalls "$OUT/perf.json"; fi
+if [ -s "$OUT/perf.json" ]; then
+  other_chrome=$(grep -c '^replace-app chrome' "$FILE")
+  ends_a_page=$(grep -c '^ends-a-page' "$FILE")
+  if ! verdict=$(python3 -I - "$OUT/perf.json" "$PERFCPU" "$other_chrome" "$ends_a_page" <<'PY'
 import json, sys
 r = json.load(open(sys.argv[1]))
-cpu, budget, hitch = r["selfCost"]["cpuPct"], float(sys.argv[2]), int(sys.argv[3])
-m = r["mainThread"]
-seen = m["freezes"] + m["outsideFreezes"]
-print(f"perf: recording costs {cpu:.3f} % of a core (budget {budget}); stalls ≥250 ms: recorder {seen}, HitchMonitor {hitch}")
+cpu, budget = r["selfCost"]["cpuPct"], float(sys.argv[2])
+print(f"perf: recording costs {cpu:.3f} % of a core (budget {budget})")
 if cpu > budget: print(f"PROBLEM the performance recorder costs {cpu:.3f} % of a core, budget {budget} %")
-# This run's HitchMonitor log starts after the launch the recorder also saw; a few either way is timing.
-if abs(seen - hitch) > max(2, hitch // 5): print(f"PROBLEM the recorder counted {seen} stalls of 250 ms or more, HitchMonitor {hitch}")
 # What the app does, so never a budget: no scenario crashes a page, and a renderer Cra let go
 # (tab sleep's discard) is no crash either (0.1.44 counted each one).
 ended = r["counters"].get("rendererTerminated", {})
 # A Cra.app replaced by one on another Chrome (replace-app chrome) has no helpers for this copy: that is the case.
-if sys.argv[4] != "0": ended.pop("launch failed", None)
+if sys.argv[3] != "0": ended.pop("launch failed", None)
 # A page the scenario ended itself (ends-a-page: Task Manager's End task) was killed, not crashed.
-if sys.argv[5] != "0": ended.pop("killed", None)
+if sys.argv[4] != "0": ended.pop("killed", None)
 if ended: print("CRASH pages crashed (“Aw, Snap!”) per the recorder: " + ", ".join(f"{k} ×{n}" for k, n in sorted(ended.items())))
 PY
-)
+  ); then
+    problem "could not read costs and page terminations from perf.json"
+  else
     echo "  $(head -1 <<< "$verdict")"
     while IFS= read -r l; do
       [[ "$l" == PROBLEM* ]] && budget_problem "${l#PROBLEM }"
@@ -748,13 +812,7 @@ count_faults
 
 # Crash reports written for any of this run's processes (ReportCrash needs a moment).
 sleep 3
-for f in $(find "$HOME/Library/Logs/DiagnosticReports" -name '*.ips' -newer "$STARTED" 2>/dev/null); do
-  for p in "${PIDS[@]}"; do
-    if grep -Eq "\"(pid|parentPid)\" *: *$p[^0-9]" "$f"; then
-      problem "crash report $(basename "$f")"; cp "$f" "$OUT/"; break
-    fi
-  done
-done
+collect_crash_reports "$HOME/Library/Logs/DiagnosticReports" "$STARTED" "$OUT" "${PIDS[@]}"
 
 result="passed"; [ ${#PROBLEMS[@]} -eq 0 ] || result="FAILED"
 echo "$NAME: $result"

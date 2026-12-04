@@ -128,12 +128,16 @@ open class CraBrowser {
         pictureInPictureRequests += 1
         if automatic { automaticPictureInPictureRequests += 1 }
     }
-    public func exitPictureInPicture() { isInPictureInPicture = false }
+    /// Times Cra asked the page to take its video out of Picture in Picture.
+    public private(set) var pictureInPictureExits = 0
+    public func exitPictureInPicture() { pictureInPictureExits += 1; isInPictureInPicture = false }
     public private(set) var pictureInPictureCloses = 0
     public func closePictureInPicture() { pictureInPictureCloses += 1; isInPictureInPicture = false }
     public func togglePictureInPicturePlayback() {}
     public func skipPictureInPicture(by seconds: Double) {}
     public func seekPictureInPicture(to seconds: Double) {}
+    /// The page's own protocol events (PageCloseAsk listens for its dialog's).
+    public var devToolsEventHandler: ((String, String) -> Void)?
     public private(set) var lastParams = ""
     public func sendDevToolsMethod(_ method: String, params: String, completion: @escaping (String?, String?) -> Void) {
         lastParams = params

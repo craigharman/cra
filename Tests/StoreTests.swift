@@ -39,6 +39,7 @@ enum StoreTests {
         try arcIconsBeyondTheSidebarCache()
         try diaImport()
         try diaIconsFromItsDatabase()
+        try importBringsTypedAddresses()
         try ardiaImport()
         try phiImport()
         try crestImport()
@@ -70,6 +71,8 @@ enum StoreTests {
         try firefoxImport()
         try zenImport()
         try safariImport()
+        try bookmarksFileImport()
+        bookmarksFileIsAlwaysOfferedAndTakesAFile()
         deletedBrowserStillImports()
         protectedBrowserAsksForFullDiskAccess()
         importListReadsNothingInsideABrowsersFolder()
@@ -77,6 +80,7 @@ enum StoreTests {
         chromiumManifestV2Import()
         zenFaviconSize()
         autoArchive()
+        restoredWithoutSelectingOutlivesTheNextArchivePass()
         autoArchiveCounts()
         longAutoArchive()
         profileAutoArchive()
@@ -100,16 +104,20 @@ enum StoreTests {
         gitLabProfileChangeKeepsNavigatedPages()
         stampsUseTheClock()
         visitsRememberTheirProfile()
+        littleWindowArchiveKeepsItsProfile()
+        aLateTitleRetitlesTheVisit()
         historyFromBeforeProfilesTakesThemFromChromium()
         persistenceFaults()
         incognitoStaysOffDisk()
         chromePagesLeaveIncognito()
         incognitoKeepsItsSpacesProfile()
+        blankWindowKeepsItsSpacesProfile()
         mcpExcludesPrivateTabs()
         pinnedURL()
         tabFavicons()
         folderSymbols()
         moveTabToSpace()
+        moveTabToFolder()
         moveFolderToSpace()
         folderPeek()
         folderPeekAfterClosing()
@@ -125,6 +133,9 @@ enum StoreTests {
         try arcSpacesWithoutAThemeShareOneDefault()
         try arcItemListedTwice()
         try arcLiveFolderImportsLive()
+        linkGroupsFormAndGo()
+        pinnedLinkGroupsGather()
+        try arcSplitViewsImportAsSplits()
         try arcSpaceWithoutAnIconImportsAsADot()
         try arcSpaceIconTabGlyphImports()
         try arcStubContainerBeforeTheSpaces()
@@ -133,15 +144,26 @@ enum StoreTests {
         tidyExistingGroupIdentity()
         tidyConsideredSnapshots()
         tidySingletonGroups()
+        tidyTabsGroupOpensAndClosesOnCards()
+        tidyTabsIntoAClosedGroupKeepsTheOpenTabInSight()
+        aTabPickedWhileCardsAreOffIsInSightWhenTheyAreBack()
         pinHook()
         dropOnPinnedTabSplits()
         reopenClosedTabs()
         reopenClosedPinnedTabs()
         reopenClosedTabInThisSpaceOnly()
+        reopenClosedTabKeepingTheSelection()
+        reopenedUnselectedTabOutlastsTheNextArchivePass()
+        reopenClosedTabWhereItWas()
+        reopenClosedTabAfterTheListChanged()
         duplicateFavoritesAndSplits()
+        optionDragCopiesTab()
         windowsShareTheSidebar()
         clearTodayArchivesInOnePass()
         settingsSync()
+        twoUsersOfOneMacSync()
+        syncKeepsASplitMadeWhileTheOtherMacLooked()
+        thinSplitsGoOnLoad()
         syncLeavesBlankWindowsOnTheirMac()
         blankWindows()
         blankWindowWithoutItsWindow()
@@ -155,9 +177,11 @@ enum StoreTests {
         tabsMenuCountsStopEarly()
         allFoldersExpanded()
         dropIntoFolderGoesOnTop()
+        dropOnCollapsedSpaceNamePins()
         revealInSidebar()
         oneWindowAtLaunch()
         openLinkInSplit()
+        openLinkInSplitAddsAtTheEnd()
         fullSplitTakesNoMorePanes()
         backToReferrer()
         recentTabsTakeBackgroundTabs()
@@ -181,8 +205,8 @@ enum StoreTests {
                && home.pinned[0].children.count == 2, "a pinned folder keeps its title and tabs")
         expect(home.pinned[0].children[1].customTitle == "My blog", "a renamed tab keeps its custom title")
         expect(home.today.count == 3, "Today tabs come over")
-        expect(work.pinned.isEmpty && work.today.count == 1 && work.today[0].isFolder && work.today[0].children.count == 2,
-               "a split view is flattened into a folder of its tabs")
+        expect(work.pinned.isEmpty && work.today.count == 1 && work.today[0].split != nil && work.today[0].children.count == 2,
+               "a split view comes over as a split of its tabs (#979)")
         expect(plan.archive.map(\.pageTitle) == ["Old two", "Old one"], "archived tabs are newest first, about:blank and blob: ones left out")
         expect(plan.archive.map(\.reason) == [.manual, .auto] && plan.archive.map(\.spaceTitle) == ["Work", "Home"],
                "archive entries keep their reason and space")
@@ -439,6 +463,86 @@ enum StoreTests {
                && SQLite.rows(db, "SELECT 1 FROM cookies").isEmpty, "same tables, index and schema version, none of Default's rows")
         let mode = { (u: URL) in (try? FileManager.default.attributesOfItem(atPath: u.path)[.posixPermissions] as? Int) ?? 0 }
         expect(mode(target) == 0o600 && mode(target.deletingLastPathComponent()) == 0o700, "owner only, like Chromium's own")
+    }
+
+    // promise: #809
+    /// An import brings what was typed in the other browser (Chromium History's typed counts) onto the Cra
+    /// profile its spaces landed on, so ⌘T completes "youtube" to youtube.com as Arc did after its own import,
+    /// not to one of the YouTube tabs that came over. Chrome's "Profile 1" space lands on Default and brings
+    /// Profile 1's typing, not Default's; Arc's Work brings Profile 2's onto Client; Dia's spaces name their profile.
+    @MainActor
+    private static func importBringsTypedAddresses() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("cra-typed-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: root) }
+        // 1 November 2026 in Chromium's microseconds since 1601.
+        let visited: Int64 = (1_793_491_200 + 11_644_473_600) * 1_000_000
+        func profile(_ folder: String, bookmarks: [String], typed: [(url: String, title: String, typed: Int, visits: Int)]) {
+            let dir = root.appendingPathComponent(folder, isDirectory: true)
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            let bar = bookmarks.map { ["type": "url", "name": "Video", "url": $0] }
+            try? JSONSerialization.data(withJSONObject: ["roots": ["bookmark_bar": ["type": "folder", "children": bar]]])
+                .write(to: dir.appendingPathComponent("Bookmarks"))
+            var sql = """
+                CREATE TABLE urls(id INTEGER PRIMARY KEY AUTOINCREMENT, url LONGVARCHAR, title LONGVARCHAR, visit_count INTEGER DEFAULT 0 NOT NULL,
+                  typed_count INTEGER DEFAULT 0 NOT NULL, last_visit_time INTEGER NOT NULL, hidden INTEGER DEFAULT 0 NOT NULL);
+                INSERT INTO urls(url, title, visit_count, typed_count, last_visit_time, hidden) VALUES ('https://www.youtube.com/hidden', '', 9, 9, \(visited), 1);
+                """
+            for t in typed {
+                sql += "INSERT INTO urls(url, title, visit_count, typed_count, last_visit_time) VALUES ('\(t.url)', '\(t.title)', \(t.visits), \(t.typed), \(visited));\n"
+            }
+            writeSQLite(dir.appendingPathComponent("History"), sql)
+        }
+        profile("Default", bookmarks: ["https://example.com/"], typed: [("https://default-only.example/", "Default", 7, 7)])
+        profile("Profile 1", bookmarks: ["https://www.youtube.com/watch?v=alpha809", "https://www.youtube.com/watch?v=beta809"],
+                typed: [("https://www.youtube.com/", "YouTube", 12, 40), ("https://www.youtube.com/watch?v=alpha809", "Alpha", 1, 3),
+                        ("https://www.youtube.com/watch?v=beta809", "Beta", 0, 5)])
+
+        let plan = try ChromiumImporter.plan(browser: "Chrome", userData: root)
+        expect(plan.spaces.map(\.historySource) == ["Default", "Profile 1"], "each Chrome space names the profile it came from")
+        let store = AppComposition(clock: ManualScheduler()).store
+        let result = store.apply(plan.selecting(spaces: [1], favorites: false), includeArchive: false, includeSettings: false)
+        expect(result.historySources == [ImportHistorySource(folder: "Profile 1", profile: nil)],
+               "only the picked space's profile, on Default: \(result.historySources)")
+        func importTyped() -> Int {
+            var changed: Int?
+            store.importTypedHistory(userData: root, sources: result.historySources) { changed = $0 }
+            let deadline = Date().addingTimeInterval(10)
+            while changed == nil && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            expect(changed != nil, "the typed addresses are read")
+            return changed ?? -1
+        }
+        expect(importTyped() == 2, "the homepage and the video typed once come over")
+        let home = store.history["https://www.youtube.com/"]
+        expect(home?.typedCount == 12 && home?.visitCount == 40 && home?.title == "YouTube" && home?.profiles == ["default"]
+               && home?.lastVisit == Date(timeIntervalSince1970: 1_793_491_200), "the homepage keeps Chrome's counts, title and last visit")
+        expect(store.history["https://www.youtube.com/watch?v=beta809"] == nil && store.history["https://www.youtube.com/hidden"] == nil
+               && store.history["https://default-only.example/"] == nil,
+               "a page never typed, a hidden row and a profile whose space wasn't picked stay behind")
+        let pages = store.history.values.compactMap { e in e.typedCount.flatMap { TypedCompletion.Page(url: e.url, typedCount: $0) } }
+        expect(TypedCompletion.lead(for: "youtube", pages: pages)?.completion == "youtube.com", "⌘T completes the site's name to its homepage")
+        let saved = JSONStore<[HistoryEntry]>("history.json").load(or: { [] })
+        expect(saved.first { $0.url == "https://www.youtube.com/" }?.typedCount == 12, "history.json has it at once")
+        expect(importTyped() == 0, "importing the same browser again changes nothing")
+        var outside: Int?
+        store.importTypedHistory(userData: root.appendingPathComponent("Default"), sources: [ImportHistorySource(folder: "..", profile: nil),
+                                                                                            ImportHistorySource(folder: "../Profile 1", profile: nil)]) { outside = $0 }
+        expect(outside == 0, "a folder name from the other browser's files never reaches outside its User Data")
+        // The tests after this one share history.json.
+        JSONStore<[HistoryEntry]>("history.json").saveNow([])
+
+        // Arc: Work is on Profile 2, which becomes the Client profile; Home is on Default.
+        let arc = AppComposition(clock: ManualScheduler()).store
+        let arcResult = arc.apply(try ArcImporter.plan(), includeArchive: false, includeSettings: false)
+        let client = arc.profiles.first { $0.name == "Client" }
+        expect(client != nil && Set(arcResult.historySources) == [ImportHistorySource(folder: "Default", profile: nil),
+                                                                  ImportHistorySource(folder: "Profile 2", profile: client?.id)],
+               "Arc's Profile 2 typing goes on Client: \(arcResult.historySources)")
+
+        // Dia 1.55's sidebar: its spaces land on Default and name the Dia profile they were read from.
+        let dia = try DiaImporter.plan(secret: "cra-test-secret")
+        expect(!dia.spaces.isEmpty && dia.spaces.allSatisfy { $0.historySource == "Profile 1" && $0.profile == nil },
+               "Dia's spaces bring Profile 1's typing: \(dia.spaces.map(\.historySource))")
     }
 
     /// Dia's plan brings each tab's icon from its profiles' Favicons databases, here a copy of the
@@ -1587,6 +1691,46 @@ enum StoreTests {
                                             "x-safari-https://example.com/"], "each at its own address")
     }
 
+    // promise: #928
+    /// A bookmarks file another browser exported (Chrome's Bookmark Manager ▸ Export bookmarks, here with a German bookmarks
+    /// bar): one space of its bookmarks. The bookmarks bar's own items lead, as a Chrome import's do; the rest follow, a
+    /// folder each; a bookmark at an address Cra can't open is left out and listed (#928).
+    private static func bookmarksFileImport() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/BookmarksFile/bookmarks_11_28_26.html")
+        let export = try BookmarksFileImporter.read(file)
+        expect(export.logins.isEmpty && export.topSites.isEmpty, "only bookmarks come over")
+        expect(export.plan.spaces.count == 1, "one space: \(export.plan.spaces.map(\.title))")
+        let space = export.plan.spaces.first
+        expect(space?.title == "Bookmarks", "named Bookmarks: \(space?.title ?? "-")")
+        let pinned = space?.pinned ?? []
+        expect(pinned.map(\.pageTitle) == ["News & Views", "Work", "Read later", "Mobile bookmarks"],
+               "the bar's items first, whatever the bar is called, then the rest: \(pinned.map(\.pageTitle))")
+        expect(pinned.first?.url == "https://example.com/news", "a bookmark keeps its address")
+        let work = pinned.count > 1 ? pinned[1] : nil
+        expect(work?.isFolder == true && work?.children.compactMap(\.url) == ["https://example.com/tracker"],
+               "a folder keeps its bookmarks, about:blank and blob: left out")
+        expect(space?.skipped.map(\.url) == ["blob:https://example.com/5f1c"], "the blob: bookmark is listed as left out: \(space?.skipped.map(\.url) ?? [])")
+
+        // Anything else is refused with a reason.
+        let notHTML = FileManager.default.temporaryDirectory.appendingPathComponent("cra-bookmarks-\(UUID().uuidString).txt")
+        try Data("hello".utf8).write(to: notHTML)
+        defer { try? FileManager.default.removeItem(at: notHTML) }
+        expect((try? BookmarksFileImporter.read(notHTML)) == nil, "a file that isn't .html is refused")
+        let empty = FileManager.default.temporaryDirectory.appendingPathComponent("cra-bookmarks-\(UUID().uuidString).html")
+        try Data("<!DOCTYPE NETSCAPE-Bookmark-file-1><DL><p></DL><p>".utf8).write(to: empty)
+        defer { try? FileManager.default.removeItem(at: empty) }
+        expect((try? BookmarksFileImporter.read(empty)) == nil, "a file with no bookmarks is refused")
+    }
+
+    // promise: #928
+    /// The import list always offers a bookmarks file, as it does Safari, and it is read from a file the person picks,
+    /// not from a folder on disk (#928).
+    private static func bookmarksFileIsAlwaysOfferedAndTakesAFile() {
+        let source = ImportSource.allCases.first { $0.kind == .bookmarksFile }
+        expect(source?.isAvailable == true, "a bookmarks file is always offered")
+        expect(source?.needsExportedFile == true && source?.needsFullDiskAccess == false, "it is read from the file picked, without Full Disk Access")
+    }
+
     /// A Firefox root as Firefox and Zen write it: profiles.ini, then one profile with
     /// places.sqlite, Firefox's session store and Zen's sidebar file, each with tabs and
     /// bookmarks at every kind of address.
@@ -1770,6 +1914,32 @@ enum StoreTests {
         expect(!archived(later.id), "with auto-archive off nothing is archived")
     }
 
+    // promise: #1129
+    /// Library ▸ Archived Tabs' Restore leaves the window on its tab (#1129, Arc 1.176), so the restored tab isn't shown and
+    /// noteShown doesn't stamp it. It came back all the same: the next 30-minute pass must not archive it again for an
+    /// age from before it was archived. Restore that selects it (⇧⌘T, the command bar) stamped it already.
+    @MainActor
+    private static func restoredWithoutSelectingOutlivesTheNextArchivePass() {
+        let clock = ManualScheduler()
+        let composition = AppComposition(clock: clock)
+        let store = composition.store
+        store.settings.autoArchiveEnabled = true
+        store.settings.autoArchive = .twelveHours
+        defer { store.settings.autoArchiveEnabled = false }
+        let idle = store.createTab(url: "https://example.com/idle-restored", select: false)
+        _ = store.createTab(url: "https://example.com/shown-while-restoring", select: true)
+        composition.startPeriodicWork {}
+        clock.advance(by: 12 * 3600 + AppComposition.autoArchiveInterval + 1)
+        guard store.item(idle.id) == nil, store.archive.contains(where: { $0.id == idle.id }) else {
+            return expect(false, "the idle tab is auto-archived first")
+        }
+        guard store.restoreArchived(idle.id, select: false) != nil else { return expect(false, "Restore brings it back") }
+        clock.advance(by: AppComposition.autoArchiveInterval + 1)
+        expect(store.item(idle.id) != nil, "a tab restored without selecting it stays past the next archive pass")
+        clock.advance(by: 12 * 3600 + AppComposition.autoArchiveInterval)
+        expect(store.item(idle.id) == nil, "and is archived again once it has been unused for the whole threshold since")
+    }
+
     /// Each pass says how many tabs it sent to the Archive, for Arc's "Auto archived N tabs" toast (X, 25 Nov 2026:
     /// tabs archived overnight looked lost). The launch's pass counts too: after a night away or an update restart it
     /// is the one that archives. An empty tab leaves nothing in the Archive and isn't counted.
@@ -1945,7 +2115,8 @@ enum StoreTests {
         }
         let one = LiveFolderPluginItem(id: "one", url: "https://example.test/one", title: "One", subtitle: "alice", group: "team/app")
         let two = LiveFolderPluginItem(id: "two", url: "https://example.test/two", title: "Two", group: "protected/app")
-        store.applyPluginResults(.init(items: [one, two]), to: folder.id)
+        store.applyPluginResults(.init(items: [one, two], state: ["cursor": "v1"]), to: folder.id)
+        expect(store.item(folder.id)?.liveFolder?.plugin?.state["cursor"] == "v1", "successful plugin results persist updated state")
         expect(store.children(of: folder.id).count == 2, "plugin results create native tabs")
         expect(store.children(of: folder.id).first?.tab?.liveSubtitle == "alice", "plugin subtitles reach the row model")
         guard let tab = store.children(of: folder.id).first(where: { $0.tab?.liveItemURL == one.url }) else {
@@ -2372,11 +2543,56 @@ enum StoreTests {
         expect(split?.split?.timeLastActiveAt == clock.now, "a new split is stamped with the clock")
         store.recordVisit(url: "https://example.com/a", title: "A", profile: nil)
         expect(store.history["https://example.com/a"]?.lastVisit == clock.now, "history visits use the clock")
-        store.archiveLittleWindowPage(url: "https://example.com/little", title: "Little")
+        store.archiveLittleWindowPage(url: "https://example.com/little", title: "Little", profile: nil)
         expect(store.archive.first?.archivedAt == clock.now, "a Little Window's page is archived at the clock's time")
         let incognito = store.addIncognitoWindow(frame: nil)
         expect(incognito.focusedSpaceID.flatMap { store.spaces[$0] }?.createdAt == clock.now, "an incognito space is made at the clock's time")
         expect(store.integrityProblems().isEmpty, "and the sidebar stays sound")
+    }
+
+    // promise: #1019
+    /// A Little Window's archived page keeps the profile it was on, so another profile's ⌘T doesn't suggest it; one
+    /// archived before Cra kept it is still suggested everywhere. Tabs closed in a space go by that space's profile.
+    @MainActor
+    private static func littleWindowArchiveKeepsItsProfile() {
+        let store = AppComposition(clock: ManualScheduler()).store
+        let work = store.createProfile(name: "Work")
+        store.archiveLittleWindowPage(url: "https://example.com/work-little", title: "Work little", profile: work.id)
+        store.archiveLittleWindowPage(url: "https://example.com/home-little", title: "Home little", profile: nil)
+        store.appendArchived(ArchivedItem(archivedAt: Date(timeIntervalSince1970: 1_700_000_000), reason: .manual, sourceSpaceID: nil,
+                                          wasPinned: false, item: SidebarItem.tab("https://example.com/old-little", title: "Old", parent: nil),
+                                          fromLittleWindow: true))
+        func suggested(_ profile: UUID?) -> Set<String> {
+            Set(store.archive.filter { CommandBarProfileScope.suggests($0, spaceProfile: { store.profileID(space: $0) }, on: profile) }
+                .compactMap { $0.item.tab?.url })
+        }
+        expect(store.archive.first { $0.item.tab?.url == "https://example.com/work-little" }?.sourceProfile == work.id.uuidString,
+               "the Little Window's profile is kept on its entry")
+        expect(suggested(work.id) == ["https://example.com/work-little", "https://example.com/old-little"], "Work's bar: \(suggested(work.id))")
+        expect(suggested(nil) == ["https://example.com/home-little", "https://example.com/old-little"], "Default's bar: \(suggested(nil))")
+        let fresh = store.createProfile(name: "Fresh")
+        expect(suggested(fresh.id) == ["https://example.com/old-little"], "a new profile gets none of the others' Little Window pages")
+    }
+
+    /// Linear loads as "Linear" and puts the issue's title in after its load ended: the visit saved with
+    /// "Linear" takes the issue's (HistoryTitle), so the pinned tab's recent pages card lists the issues.
+    /// A page with no visit gets none, and the visit keeps its count and date (30 Nov 2026).
+    @MainActor
+    private static func aLateTitleRetitlesTheVisit() {
+        let clock = ManualScheduler()
+        let store = AppComposition(clock: clock).store
+        let url = "https://linear.app/cra/issue/CRA-12/command-bar-jumps"
+        store.recordVisit(url: url, title: "Linear", profile: nil)
+        let visited = store.history[url]
+        clock.advance(by: 1)
+        store.retitleVisit(url: url, title: "CRA-12 Command bar jumps")
+        expect(store.history[url]?.title == "CRA-12 Command bar jumps", "the visit takes the title the page set after its load")
+        expect(store.history[url]?.visitCount == visited?.visitCount && store.history[url]?.lastVisit == visited?.lastVisit,
+               "and stays one visit, at the time it was made")
+        store.retitleVisit(url: "https://linear.app/cra/issue/CRA-13/other", title: "CRA-13 Other")
+        expect(store.history["https://linear.app/cra/issue/CRA-13/other"] == nil, "an address the page moved to is no visit")
+        store.retitleVisit(url: url, title: "")
+        expect(store.history[url]?.title == "CRA-12 Command bar jumps", "an empty title leaves it")
     }
 
     // promise: #609
@@ -2505,6 +2721,27 @@ enum StoreTests {
         expect(store.integrityProblems().isEmpty, "and the sidebar stays sound")
     }
 
+    // promise: #954
+    /// Arc's Blank Window takes the profile of the space it was opened from (measured in Arc 1.174.3, discussion
+    /// #728): from a space on Work its pages load in Work's cookies. Cra opened every Blank Window on Default.
+    @MainActor
+    private static func blankWindowKeepsItsSpacesProfile() {
+        let store = AppComposition(clock: ManualScheduler()).store
+        let work = store.createProfile(name: "Work")
+        let fromWork = store.addBlankWindow(frame: nil, profileID: work.id)
+        let space = fromWork.focusedSpaceID!
+        expect(store.isBlank(space: space) && !store.isIncognito(space: space), "a Blank Window, not incognito")
+        expect(store.profileDirectoryName(space: space) == work.directoryName, "in Work's profile")
+        expect(store.profilePath(space: space) == store.profilePath(profile: work.id), "its pages load from Work's folder")
+        let tab = store.createTab(url: "https://example.com/signed-in", window: fromWork.id)
+        expect(store.profileDirectoryName(item: tab.id) == work.directoryName, "and so do its tabs")
+        let fromDefault = store.addBlankWindow(frame: nil)
+        expect(store.profileDirectoryName(space: fromDefault.focusedSpaceID!) == "Default", "from a space on Default it is Default's")
+        let gone = store.addBlankWindow(frame: nil, profileID: UUID())
+        expect(store.profileDirectoryName(space: gone.focusedSpaceID!) == "Default", "a profile that is gone falls back to Default")
+        expect(store.integrityProblems().isEmpty, "and the sidebar stays sound")
+    }
+
     // promise: #412
     /// Chrome keeps chrome://extensions, settings, history and the password manager out of
     /// incognito; Cra built the incognito page for chrome://extensions and quit (#412). From an
@@ -2594,6 +2831,188 @@ enum StoreTests {
         let once = try ArcImporter.plan(sidebar: data), listedTwice = try ArcImporter.plan(sidebar: twice)
         expect(String(describing: listedTwice) == String(describing: once),
                "an item listed twice imports once, as its later entry")
+    }
+
+    // promise: #979
+    /// Arc's split views come over as Cra splits, panes in Arc's order with its orientation, widths,
+    /// focused pane and name, pinned ones staying pinned. They arrived as a folder named "Split" holding
+    /// the tabs (#979). A split Arc has with no tabs left is left out, not an empty folder.
+    @MainActor
+    private static func arcSplitViewsImportAsSplits() throws {
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/Arc/StorableSidebar.json")
+        var root = try JSONSerialization.jsonObject(with: Data(contentsOf: fixture)) as! [String: Any]
+        var sidebar = root["sidebar"] as! [String: Any]
+        var containers = sidebar["containers"] as! [[String: Any]]
+        let main = containers.firstIndex { $0["spaces"] != nil }!
+        var items = containers[main]["items"] as! [Any]
+        func item(_ id: String, parent: String, children: [String] = [], data: [String: Any], title: String? = nil) -> [Any] {
+            [id, ["id": id, "title": title as Any, "parentID": parent, "childrenIds": children, "isUnread": false,
+                  "originatingDevice": "FIXTURE", "createdAt": 800000000.0, "data": data] as [String: Any]]
+        }
+        func tab(_ url: String) -> [String: Any] { ["tab": ["savedURL": url, "savedTitle": url]] }
+        func set(_ id: String, _ change: (inout [String: Any]) -> Void) {
+            let at = items.firstIndex { ($0 as? String) == id }! + 1
+            var value = items[at] as! [String: Any]
+            change(&value)
+            items[at] = value
+        }
+        // The fixture's Today split, resized, stacked and renamed in Arc, its second pane focused.
+        set("work-split") {
+            $0["title"] = "Research"
+            $0["data"] = ["splitView": ["itemWidthFactors": ["work-s1", 0.3835, "work-s2", 0.6165], "layoutOrientation": "vertical",
+                                        "focusItemID": "work-s2", "timeLastActiveAt": 800000000.0, "customInfo": NSNull()] as [String: Any]]
+        }
+        // A pinned split never resized (Arc keeps one factor) and a zombie split with no tabs.
+        items += item("work-pin-split", parent: "work-pinned", children: ["work-p1", "work-p2"],
+                      data: ["splitView": ["itemWidthFactors": ["work-p1", 0.5], "layoutOrientation": "horizontal"] as [String: Any]])
+        items += item("work-p1", parent: "work-pin-split", data: tab("https://example.com/left"))
+        items += item("work-p2", parent: "work-pin-split", data: tab("https://example.com/right"))
+        items += item("work-zombie", parent: "work-pinned", data: ["splitView": [String: Any]()])
+        set("work-pinned") { $0["childrenIds"] = ["work-pin-split", "work-zombie"] }
+        containers[main]["items"] = items
+        sidebar["containers"] = containers
+        root["sidebar"] = sidebar
+        let plan = try ArcImporter.plan(sidebar: JSONSerialization.data(withJSONObject: root))
+
+        let store = AppComposition(clock: ManualScheduler()).store
+        let result = store.apply(plan, includeArchive: false, includeSettings: false)
+        guard let work = result.spaceIDs.last.flatMap(store.space) else { return expect(false, "the Work space comes over") }
+        let today = store.children(of: work.todayContainerID)
+        expect(today.count == 1 && today[0].isSplit, "Arc's Today split is one split in Today, not a folder")
+        let panes = today.first.map { store.children(of: $0.id) } ?? []
+        expect(panes.map(\.tab?.url) == ["https://example.com/docs", "https://example.com/tracker"], "its panes keep Arc's order")
+        let split = today.first?.split
+        expect(split?.orientation == .vertical, "a stacked split stays stacked")
+        expect(panes.count == 2 && split?.widthFactors == [panes[0].id: 0.3835, panes[1].id: 0.6165], "the panes keep Arc's widths")
+        expect(split?.focusTabID == panes.last?.id, "the pane that had the keyboard keeps it")
+        expect(today.first?.title == "Research", "a renamed split keeps its name")
+
+        let pinned = store.children(of: work.pinnedContainerID)
+        expect(pinned.count == 1 && pinned[0].isSplit && pinned[0].title == nil, "a pinned split stays pinned, and the zombie is left out")
+        let pinnedPanes = pinned.first.map { store.children(of: $0.id) } ?? []
+        expect(pinnedPanes.map(\.tab?.url) == ["https://example.com/left", "https://example.com/right"]
+               && pinned.first?.split?.orientation == .horizontal, "a pinned split keeps its panes side by side")
+        expect(store.integrityProblems().isEmpty, "the imported splits keep the sidebar sound")
+    }
+
+    // promise: #999
+    /// Settings ▸ Links ▸ "Group links you ⌘-click" (after Dia 1.58.1): a link ⌘-clicked in a loose Today tab makes a
+    /// "Group N" folder in that tab's place, open, with the tab and then the link's in it; more links from it go to
+    /// its end. A move inside the group keeps it; down to one tab, it goes and that tab is back in its place. A group
+    /// someone renames stays. Off, nothing is grouped (a pinned tab's links: pinnedLinkGroupsGather).
+    @MainActor
+    private static func linkGroupsFormAndGo() {
+        let store = AppComposition(clock: ManualScheduler()).store
+        let space = store.focusedSpace
+        let a = store.createTab(url: "https://a.example/", select: false)
+        let source = store.createTab(url: "https://source.example/", select: false)
+        expect(store.linkGroupSlot(for: source.id) == nil, "off, a ⌘-clicked link isn't grouped")
+        store.settings.groupCommandClickedLinks = true
+        let before = store.children(of: space.todayContainerID).map(\.id)
+        let at = before.firstIndex(of: source.id) ?? -1
+        func click(from tab: UUID, _ url: String) -> SidebarItem? {
+            guard let slot = store.linkGroupSlot(for: tab) else { return nil }
+            return store.createTab(url: url, select: false, parent: slot.parent, index: slot.index, referrer: tab)
+        }
+        guard let l1 = click(from: source.id, "https://one.example/") else { return expect(false, "a Today tab's link is grouped") }
+        let today = store.children(of: space.todayContainerID)
+        guard today.indices.contains(at), let group = Optional(today[at]), group.isLinkGroup else {
+            return expect(false, "the group is in the tab's place in Today")
+        }
+        expect(group.title == "Group 1" && store.isExpanded(group.id), "named Group 1 and open")
+        expect(group.children == [source.id, l1.id], "the tab, then its link's tab")
+        expect(today.contains { $0.id == a.id } && !today.contains { $0.id == source.id }, "the other tabs stay where they were")
+        guard let l2 = click(from: source.id, "https://two.example/") else { return expect(false, "a second link is grouped") }
+        expect(store.item(group.id)?.children == [source.id, l1.id, l2.id], "a second link goes to the group's end")
+        store.moveItem(l2.id, to: group.id, index: 0)
+        expect(store.item(group.id)?.children == [l2.id, source.id, l1.id], "a move inside the group keeps it")
+        store.archiveTab(l1.id, reason: .manual)
+        expect(store.item(group.id)?.isLinkGroup == true, "with two tabs left it stays")
+        store.archiveTab(l2.id, reason: .manual)
+        expect(store.item(group.id) == nil, "down to one tab, the group goes")
+        expect(store.children(of: space.todayContainerID).map(\.id) == before, "and the tab is back in its place")
+
+        // Renamed, it's a folder to keep.
+        guard let l3 = click(from: source.id, "https://three.example/"), let kept = store.item(source.id)?.parentID else {
+            return expect(false, "a new group forms")
+        }
+        expect(store.item(kept)?.title == "Group 1", "Group 1 is free again")
+        store.rename(kept, to: "Research")
+        store.archiveTab(l3.id, reason: .manual)
+        expect(store.item(kept)?.title == "Research" && store.item(kept)?.isLinkGroup == false && store.item(kept)?.children == [source.id],
+               "a renamed group stays when its links go")
+
+        expect(store.integrityProblems().isEmpty, "the sidebar stays sound")
+    }
+
+    // promise: #999
+    /// brady-sewall on #999: links ⌘-clicked in a pinned tab or a favorite (a pinned YouTube, say) group in Today the way
+    /// Dia 1.58.2 does it, and the pinned tab or favorite stays where it is. The first link opens loose where new tabs go;
+    /// the second makes "Group N" in its place with both; later ones go to the group's end, also after a relaunch. The
+    /// group goes at one tab like any other, and the next link starts over with a loose tab. Off, nothing is grouped.
+    @MainActor
+    private static func pinnedLinkGroupsGather() {
+        let store = AppComposition(clock: ManualScheduler()).store
+        let space = store.focusedSpace
+        store.settings.newTabsAtTop = true
+        let loose = store.createTab(url: "https://loose.example/", select: false)
+        let youtube = store.createTab(url: "https://youtube.example/", pinned: true, select: false)
+        let mail = store.createTab(url: "https://mail.example/", select: false, parent: space.favoritesContainerID)
+        // What BrowserManager does with a ⌘-click: the group's slot, or where new tabs go and then tell the store.
+        func click(from tab: UUID, _ url: String) -> SidebarItem {
+            if let slot = store.linkGroupSlot(for: tab) {
+                return store.createTab(url: url, select: false, parent: slot.parent, index: slot.index, referrer: tab)
+            }
+            let opened = store.createTab(url: url, select: false, referrer: tab)
+            store.linkOpenedUngrouped(opened.id, from: tab)
+            return opened
+        }
+        func today() -> [UUID] { store.children(of: space.todayContainerID).map(\.id) }
+        let base = today()
+        expect(base.first == loose.id, "Today starts with the loose tab on top")
+        let off1 = click(from: youtube.id, "https://youtube.example/off1"), off2 = click(from: youtube.id, "https://youtube.example/off2")
+        expect(today() == [off2.id, off1.id] + base, "off, a pinned tab's links aren't grouped")
+        store.archiveTab(off1.id, reason: .manual)
+        store.archiveTab(off2.id, reason: .manual)
+
+        store.settings.groupCommandClickedLinks = true
+        let pinnedBefore = store.children(of: space.pinnedContainerID).map(\.id)
+        let v1 = click(from: youtube.id, "https://youtube.example/v1")
+        expect(today() == [v1.id] + base, "the first link opens loose at the top of Today")
+        let v2 = click(from: youtube.id, "https://youtube.example/v2")
+        guard let groupID = store.item(v1.id)?.parentID, let group = store.item(groupID), group.isLinkGroup else {
+            return expect(false, "the second link gathers the first into a link group")
+        }
+        expect(today() == [groupID] + base, "the group is in the first link's place")
+        expect(group.title == "Group 1" && store.isExpanded(groupID) && group.children == [v1.id, v2.id], "named Group 1, open, both links")
+        expect(store.children(of: space.pinnedContainerID).map(\.id) == pinnedBefore, "the pinned tab stays where it was")
+        let v3 = click(from: youtube.id, "https://youtube.example/v3")
+        expect(store.item(groupID)?.children == [v1.id, v2.id, v3.id], "a third link joins the group's end")
+
+        let m1 = click(from: mail.id, "https://mail.example/m1"), m2 = click(from: mail.id, "https://mail.example/m2")
+        let mailGroup = store.item(m1.id)?.parentID
+        expect(mailGroup != nil && mailGroup != groupID && store.item(m2.id)?.parentID == mailGroup
+               && mailGroup.flatMap(store.item)?.title == "Group 2", "a favorite's links make a group of their own")
+        expect(store.item(mail.id)?.parentID == space.favoritesContainerID, "the favorite stays a favorite")
+
+        // A relaunch: the next link still finds its group.
+        store.saveAll()
+        let restored = AppComposition(clock: ManualScheduler()).store
+        let slot = restored.linkGroupSlot(for: youtube.id)
+        expect(slot?.parent == groupID && slot?.index == 3, "after a relaunch the next link joins the same group")
+
+        let groupAt = today().firstIndex(of: groupID)
+        store.archiveTab(v3.id, reason: .manual)
+        store.archiveTab(v2.id, reason: .manual)
+        expect(store.item(groupID) == nil && groupAt != nil && today().firstIndex(of: v1.id) == groupAt,
+               "down to one tab, the group goes and that tab is back in its place")
+        let v4 = click(from: youtube.id, "https://youtube.example/v4")
+        expect(store.item(v4.id)?.parentID == space.todayContainerID && store.item(v1.id)?.parentID == space.todayContainerID,
+               "the next link starts over loose; the tab left over isn't gathered")
+        let v5 = click(from: youtube.id, "https://youtube.example/v5")
+        expect(store.item(v4.id)?.parentID == store.item(v5.id)?.parentID && store.item(v5.id)?.parentID.flatMap(store.item)?.title == "Group 1",
+               "and the one after gathers it into a new Group 1")
+        expect(store.integrityProblems().isEmpty, "the sidebar stays sound")
     }
 
     // promise: #215
@@ -3225,6 +3644,42 @@ enum StoreTests {
         store.setFavoritesShared(false)
         store.deleteSpace(work)
         store.deleteProfile(workProfile.id)
+    }
+
+    // promise: #1040
+    /// The command bar's "Pin to <space> / <folder>" (Arc 1.174.3): the open tab goes last into the folder, nested or not;
+    /// a folder in another space takes the window there with the tab still open; a pane brings its split.
+    @MainActor
+    private static func moveTabToFolder() {
+        let store = AppComposition(clock: ManualScheduler()).store
+        let home = store.focusedSpaceID
+        let work = store.createSpace(title: "Work", emoji: "💼", focus: false).id
+        let blandet = store.createFolder(named: "Blandet", in: store.space(work)!.pinnedContainerID)
+        let release = store.createFolder(named: "Release", in: blandet.id)
+        _ = store.createTab(url: "https://example.com/first", in: work, select: false)
+        let already = store.createTab(url: "https://example.com/already", in: work, select: false)
+        store.moveItem(already.id, to: release.id, index: nil)
+        let local = store.createFolder(named: "Local", in: store.space(home)!.pinnedContainerID)
+        let tab = store.createTab(url: "https://example.com/move")
+
+        expect(store.moveTabToFolder(tab.id, folder: local.id) && store.item(tab.id)?.parentID == local.id,
+               "a folder in the same space takes the tab")
+        expect(store.focusedSpaceID == home && store.selectedTabID == tab.id, "and the tab stays open where it was")
+
+        expect(store.moveTabToFolder(tab.id, folder: release.id), "a nested folder in another space takes it too")
+        expect(store.children(of: release.id).map(\.id) == [already.id, tab.id], "last in the folder")
+        expect(store.focusedSpaceID == work && store.selectedTabID == tab.id, "and the window follows it there with it open")
+
+        let left = store.createTab(url: "https://example.com/left", in: home, select: false)
+        let right = store.createTab(url: "https://example.com/right", in: home, select: false)
+        let split = store.createSplit(with: [left.id, right.id])!
+        store.focusSpace(home)
+        store.selectTab(right.id)
+        expect(store.moveTabToFolder(right.id, folder: blandet.id) && store.item(split.id)?.parentID == blandet.id
+               && store.children(of: split.id).map(\.id) == [left.id, right.id], "a pane brings its whole split")
+
+        expect(!store.moveTabToFolder(tab.id, folder: UUID()) && store.item(tab.id)?.parentID == release.id, "a folder that isn't there does nothing")
+        expect(!store.moveTabToFolder(blandet.id, folder: local.id), "only tabs move this way")
     }
 
     // promise: #86
@@ -3891,6 +4346,139 @@ enum StoreTests {
         expect(store.integrityProblems().isEmpty, "singleton application, undo and pruning preserve sidebar integrity")
     }
 
+    /// A Tidy Tabs group named Reading over the first two of three new loose tabs in a space of its own, and the third.
+    @MainActor
+    private static func tidyGroup(in store: SidebarStore, space title: String) -> (sid: UUID, group: UUID, inside: [UUID], loose: UUID)? {
+        let sid = store.createSpace(title: title, emoji: "🧹").id
+        for i in 0..<3 { store.createTab(url: "https://example.org/\(title)/\(i)", in: sid, select: false) }
+        let loose = store.looseTodayTabs(sid).map(\.id)
+        store.applyTidy(TidyTabs.plan([.init(name: "Reading", tabs: [0, 1])], tabCount: loose.count, existingGroups: []),
+                        tabIDs: loose, in: sid)
+        guard let group = store.tabGroups(in: sid).first, let inside = store.item(group.id)?.children, inside.count == 2 else { return nil }
+        return (sid, group.id, inside, loose[2])
+    }
+
+    // promise: #1093
+    /// Settings ▸ Tabs ▸ "Open folders on cards" covers Tidy Tabs groups (#1093): a group opens and closes as a folder does,
+    /// recorded apart from the folders (windows.json's collapsedTabGroups), Collapse All Folders closes it too, and closed
+    /// it keeps in sight only the tab open as it closed. With cards off it is open whatever was recorded, as Arc's always is.
+    @MainActor
+    private static func tidyTabsGroupOpensAndClosesOnCards() {
+        let store = AppComposition(clock: ManualScheduler()).store
+        store.settings.folderCards = false
+        defer { store.settings.folderCards = false }
+        guard let made = tidyGroup(in: store, space: "Group cards") else { return expect(false, "set up: Tidy makes the group Reading of two tabs") }
+        let (sid, group, inside, elsewhere) = made
+        let today = store.space(sid)!.todayContainerID
+        let folder = store.createFolder(named: "Folder", in: store.space(sid)!.pinnedContainerID)
+
+        // Cards off: Arc's group, open whatever is recorded.
+        store.setExpanded(group, false)
+        expect(store.isExpanded(group) && store.prefs.collapsedTabGroups.contains(group) && !store.prefs.expandedFolders.contains(group),
+               "with cards off a closed Tidy Tabs group is open, its close recorded apart from the folders")
+        store.setExpanded(group, true)
+        expect(store.isExpanded(group) && !store.prefs.collapsedTabGroups.contains(group), "and opening it takes the record off")
+
+        // Cards on: it opens and closes, and is open until a person closes it.
+        store.settings.folderCards = true
+        expect(store.isExpanded(group), "turning cards on leaves the group open")
+        store.selectTab(elsewhere)
+        store.setExpanded(group, false)
+        expect(!store.isExpanded(group) && store.prefs.collapsedTabGroups.contains(group) && !store.prefs.expandedFolders.contains(group),
+               "on cards it closes, recorded in collapsedTabGroups")
+        expect(store.peekedTabs(in: group).isEmpty && !store.shownTabs(under: today).contains { inside.contains($0) },
+               "closed with the open tab elsewhere, it keeps none of its tabs in sight")
+        store.settings.folderCards = false
+        expect(store.isExpanded(group) && Set(store.shownTabs(under: today)).isSuperset(of: inside),
+               "with cards off again it is open, with all its tabs")
+        store.settings.folderCards = true
+        expect(!store.isExpanded(group), "and with cards back it is closed again")
+        store.setExpanded(group, true)
+        expect(store.isExpanded(group) && !store.prefs.collapsedTabGroups.contains(group), "it opens again")
+
+        // Closed around the open tab, it keeps only that tab in sight, as a closed folder does (FolderPeek).
+        store.selectTab(inside[1])
+        store.setExpanded(group, false)
+        expect(store.peekedTabs(in: group).map(\.id) == [inside[1]], "closing it around the open tab keeps that tab in sight")
+        expect(store.shownTabs(under: today).contains(inside[1]) && !store.shownTabs(under: today).contains(inside[0]),
+               "listed under it, with its other tab hidden")
+        store.selectTab(elsewhere)
+        expect(store.peekedTabs(in: group).map(\.id) == [inside[1]], "it stays in sight when a tab elsewhere is picked")
+        store.setExpanded(group, true)
+        expect(store.peekedTabs(in: group).isEmpty, "opening the group drops the peek")
+        store.setExpanded(group, false)
+        expect(store.peekedTabs(in: group).isEmpty, "closing it while a tab elsewhere is open keeps nothing in sight")
+
+        // Collapse All Folders: with cards off the Tidy Tabs group stays as it is; on cards it closes too.
+        store.setExpanded(group, true)
+        store.setExpanded(folder.id, true)
+        store.settings.folderCards = false
+        store.setAllFoldersExpanded(false, inSpace: sid)
+        expect(!store.isExpanded(folder.id) && !store.prefs.collapsedTabGroups.contains(group),
+               "with cards off Collapse All Folders closes the folders and leaves the Tidy Tabs group alone")
+        store.settings.folderCards = true
+        expect(store.isExpanded(group), "so it is open when cards come on")
+        store.setExpanded(folder.id, true)
+        store.setAllFoldersExpanded(false, inSpace: sid)
+        expect(!store.isExpanded(group) && !store.isExpanded(folder.id), "on cards Collapse All Folders closes the group too")
+        store.setAllFoldersExpanded(true, inSpace: sid)
+        expect(store.isExpanded(group) && store.isExpanded(folder.id), "and Expand All Folders opens both")
+        expect(store.integrityProblems().isEmpty, "and the sidebar stays sound")
+    }
+
+    /// Tidy Tabs puts loose tabs, the open one too, into groups Today already has. On cards such a group may be closed,
+    /// and it keeps the open tab it took in sight, as a closed folder keeps an open tab dropped on it (#266).
+    @MainActor
+    private static func tidyTabsIntoAClosedGroupKeepsTheOpenTabInSight() {
+        let store = AppComposition(clock: ManualScheduler()).store
+        store.settings.folderCards = true
+        defer { store.settings.folderCards = false }
+        guard let made = tidyGroup(in: store, space: "Closed group") else { return expect(false, "set up: Tidy makes the group Reading of two tabs") }
+        let (sid, group) = (made.sid, made.group)
+        let open = store.createTab(url: "https://example.org/closed-group/open", in: sid, select: true).id
+        let other = store.createTab(url: "https://example.org/closed-group/other", in: sid, select: false).id
+        store.setExpanded(group, false)
+        expect(!store.isExpanded(group) && store.peekedTabs(in: group).isEmpty, "set up: Reading is closed and the open tab loose")
+
+        let loose = store.looseTodayTabs(sid).map(\.id)
+        guard let o = loose.firstIndex(of: open), let t = loose.firstIndex(of: other) else { return expect(false, "set up: both tabs loose") }
+        store.applyTidy(TidyTabs.plan([.init(name: "Reading", tabs: [o, t])], tabCount: loose.count,
+                                      existingGroups: [TidyTabs.ExistingGroup(id: group, name: "Reading")]), tabIDs: loose, in: sid)
+        expect(store.item(open)?.parentID == group && store.item(other)?.parentID == group, "Tidy puts both tabs in Reading")
+        expect(!store.isExpanded(group), "Reading stays closed")
+        expect(store.peekedTabs(in: group).map(\.id) == [open], "and keeps in sight the open tab it took, and only that one")
+        expect(store.shownTabs(under: store.space(sid)!.todayContainerID).contains(open), "so the open tab is still listed")
+        expect(store.integrityProblems().isEmpty, "and the sidebar stays sound")
+    }
+
+    /// A Tidy Tabs group closed on cards, cards turned off, a tab in the group picked, cards on again: the group is closed
+    /// and lists the picked tab, as it would had cards stayed on.
+    @MainActor
+    private static func aTabPickedWhileCardsAreOffIsInSightWhenTheyAreBack() {
+        let store = AppComposition(clock: ManualScheduler()).store
+        store.settings.folderCards = true
+        defer { store.settings.folderCards = false }
+        guard let made = tidyGroup(in: store, space: "Cards off") else { return expect(false, "set up: Tidy makes the group Reading of two tabs") }
+        let (group, inside, elsewhere) = (made.group, made.inside, made.loose)
+        store.selectTab(elsewhere)
+        store.setExpanded(group, false)
+        expect(store.peekedTabs(in: group).isEmpty, "set up: Reading is closed with the open tab elsewhere, nothing in sight")
+
+        store.settings.folderCards = false
+        store.selectTab(inside[0])
+        expect(store.isExpanded(group), "with cards off Reading is open")
+        store.selectTab(elsewhere)
+        store.settings.folderCards = true
+        expect(!store.isExpanded(group), "with cards back Reading is closed")
+        expect(store.peekedTabs(in: group).map(\.id) == [inside[0]], "and lists the tab picked while cards were off")
+
+        store.setExpanded(group, true)
+        store.settings.folderCards = false
+        store.selectTab(inside[1])
+        expect(store.peekedTabs(in: group).isEmpty, "a tab picked in a group left open is kept in sight under none")
+        expect(store.integrityProblems().isEmpty, "and the sidebar stays sound")
+    }
+
     /// Tidy Tab Titles hears of a tab pinned from elsewhere, once, and only while it has no name.
     @MainActor
     private static func pinHook() {
@@ -4084,6 +4672,274 @@ enum StoreTests {
         expect(store.integrityProblems().isEmpty, "and the sidebar stays sound")
     }
 
+    /// Settings ▸ General ▸ "Reopen tabs without switching to them" (not in Arc): a tab closed with its ✕ while another
+    /// tab was selected comes back in its place, and the selected tab stays selected; a tab closed while selected (⌘W)
+    /// comes back selected. Off, as in Arc, ⇧⌘T and ⌘Z select whatever they bring back.
+    @MainActor
+    private static func reopenClosedTabKeepingTheSelection() {
+        let clock = ManualScheduler()
+        let store = AppComposition(clock: clock).store
+        store.clearArchive()
+        let keeps = store.settings.reopenClosedTabKeepsSelection
+        defer { store.settings.reopenClosedTabKeepsSelection = keeps }
+        let sid = store.createSpace(title: "Reopen Keeps", emoji: "👆", focus: true).id
+        guard let space = store.space(sid) else { return expect(false, "the space is made") }
+        let open = store.createTab(url: "https://example.com/keep-open", in: sid).id
+        let hovered = store.createTab(url: "https://example.com/keep-hovered", in: sid).id
+        let other = store.createTab(url: "https://example.com/keep-other", in: sid).id
+        let order = store.children(of: space.todayContainerID).map(\.id)
+        func close(_ id: UUID) {
+            store.archiveTab(id, reason: .manual)
+            clock.advance(by: 1)
+        }
+
+        store.settings.reopenClosedTabKeepsSelection = false
+        store.selectTab(open)
+        close(hovered)
+        expect(store.selectedTabID == open, "the ✕ on a tab that isn't open leaves the open tab open")
+        expect(store.reopenLastClosed() == .archived(hovered) && store.selectedTabID == hovered,
+               "off, as in Arc, ⇧⌘T opens the tab it brings back")
+
+        store.settings.reopenClosedTabKeepsSelection = true
+        store.selectTab(open)
+        close(hovered)
+        expect(store.reopenLastClosed() == .archived(hovered) && store.selectedTabID == open
+               && store.children(of: space.todayContainerID).map(\.id) == order,
+               "on, it comes back in its place and the open tab stays open")
+        close(open)
+        expect(store.selectedTabID != open, "⌘W on the open tab opens another")
+        expect(store.reopenLastClosed() == .archived(open) && store.selectedTabID == open,
+               "on, a tab closed while open comes back open")
+
+        // A mark goes with its archive entry, and none is kept while the switch is off (#1133's review).
+        close(hovered)
+        close(other)
+        expect(store.closedWhileUnselected == [hovered, other], "on, tabs closed with another one open are marked")
+        store.removeFromArchive(hovered)
+        expect(store.closedWhileUnselected == [other], "Remove from the Archive takes its mark")
+        store.clearArchive()
+        expect(store.closedWhileUnselected.isEmpty, "Clear the Archive takes every mark")
+        store.settings.reopenClosedTabKeepsSelection = false
+        let later = store.createTab(url: "https://example.com/keep-later", in: sid).id
+        store.selectTab(open)
+        close(later)
+        expect(store.closedWhileUnselected.isEmpty, "off, a background close leaves no mark")
+        expect(store.integrityProblems().isEmpty, "and the sidebar stays sound")
+    }
+
+    /// "Reopen tabs without switching to them": a Today tab the archive pass took comes back on ⇧⌘T without being
+    /// opened, and is active from then for the archive pass, as a tab opened in the background is. With its old time, the
+    /// next pass took it again. restoreArchived(select: false) stamps it for the Library's Restore (#1129,
+    /// restoredWithoutSelectingOutlivesTheNextArchivePass); this pins the same stamp on ⇧⌘T's way through reopenLastClosed.
+    @MainActor
+    private static func reopenedUnselectedTabOutlastsTheNextArchivePass() {
+        let clock = ManualScheduler()
+        let store = AppComposition(clock: clock).store
+        store.clearArchive()
+        let keeps = store.settings.reopenClosedTabKeepsSelection
+        let after = store.settings.autoArchive(profileID: nil)
+        defer {
+            store.settings.reopenClosedTabKeepsSelection = keeps
+            store.settings.setAutoArchive(after, profileID: nil, otherProfiles: [])
+        }
+        store.settings.reopenClosedTabKeepsSelection = true
+        store.settings.setAutoArchive(.after(.twelveHours), profileID: nil, otherProfiles: [])
+        let sid = store.createSpace(title: "Reopen Idle", emoji: "💤", focus: true).id
+        let open = store.createTab(url: "https://example.com/idle-open", in: sid).id
+        let idle = store.createTab(url: "https://example.com/idle-closed", in: sid, select: false).id
+        clock.advance(by: 12 * 3600 + 1)
+        // As the pass takes it; the pass itself would also take what earlier tests left in other spaces.
+        store.archiveTab(idle, reason: .auto)
+        expect(store.reopenLastClosed() == .archived(idle) && store.selectedTabID == open,
+               "⇧⌘T brings back the tab the pass took, and the open tab stays open")
+        clock.advance(by: AppComposition.autoArchiveInterval)
+        store.runAutoArchive()
+        expect(store.item(idle) != nil, "the next pass leaves it: it came back just now")
+        clock.advance(by: 12 * 3600)
+        store.runAutoArchive()
+        expect(store.item(idle) == nil && store.item(open) != nil, "12 idle hours later the pass takes it again, not the open tab")
+        expect(store.integrityProblems().isEmpty, "and the sidebar stays sound")
+    }
+
+    /// ⇧⌘T puts a closed tab back where it was in its list, as Arc 1.176.0 does, not at the top of Today
+    /// with the new tabs: with new tabs at the top or at the bottom, three closed in turn back in their
+    /// order, at the end of a list that got shorter meanwhile, at its place in Pinned, in its folder, and
+    /// with "Reopen tabs from this Space only" on (#601). The Library and the command bar put a Today tab
+    /// at the top of Today and a pinned tab at the end of Pinned, as Arc 1.176.0's View Archive puts a
+    /// tab at the top. A tab whose folder or space is gone goes there on ⇧⌘T too.
+    @MainActor
+    private static func reopenClosedTabWhereItWas() {
+        let clock = ManualScheduler()
+        let store = AppComposition(clock: clock).store
+        store.clearArchive()
+        let newTabsAtTop = store.settings.newTabsAtTop
+        defer { store.settings.newTabsAtTop = newTabsAtTop }
+        let sid = store.createSpace(title: "Reopen Here", emoji: "📍", focus: true).id
+        guard let space = store.space(sid) else { return expect(false, "the space is made") }
+        func list(_ container: UUID) -> [UUID] { store.children(of: container).map(\.id) }
+        func close(_ id: UUID) {
+            store.archiveTab(id, reason: .manual)
+            clock.advance(by: 1)
+        }
+        let today = space.todayContainerID
+        let pinned = space.pinnedContainerID
+
+        store.settings.newTabsAtTop = true
+        let a = store.createTab(url: "https://example.com/here-a", in: sid).id
+        let b = store.createTab(url: "https://example.com/here-b", in: sid).id
+        let c = store.createTab(url: "https://example.com/here-c", in: sid).id
+        let d = store.createTab(url: "https://example.com/here-d", in: sid).id
+        let order = list(today)
+        expect(order == [d, c, b, a], "new tabs go on top")
+        close(b)
+        expect(store.reopenLastClosed() == .archived(b) && list(today) == order && store.selectedTabID == b,
+               "⇧⌘T puts a Today tab back where it was, not at the top with the new tabs")
+
+        close(c)
+        close(a)
+        close(d)
+        let reopened = (0..<3).map { _ in store.reopenLastClosed() }
+        expect(reopened == [.archived(d), .archived(a), .archived(c)] && list(today) == order,
+               "three tabs closed in turn come back in their order")
+
+        // The list got shorter meanwhile: the tab goes as near its place as the list now allows.
+        close(a)
+        store.moveItem(c, to: pinned, index: 0)
+        store.reopenLastClosed()
+        expect(list(today) == [d, b, a], "a tab from the bottom of a list that got shorter comes back at its end")
+        store.moveItem(c, to: today, index: 1)
+
+        store.settings.newTabsAtTop = false
+        close(b)
+        expect(store.reopenLastClosed() == .archived(b) && list(today) == order,
+               "with new tabs at the bottom too, the tab comes back where it was")
+
+        let pins = ["p", "q", "r"].map { store.createTab(url: "https://example.com/here-\($0)", in: sid, pinned: true, select: false).id }
+        expect(list(pinned) == pins, "pinned tabs go at the end of Pinned")
+        close(pins[1])
+        expect(store.reopenLastClosed() == .archived(pins[1]) && list(pinned) == pins,
+               "a pinned tab archived from the middle of Pinned comes back at its place")
+
+        // The Library's restore, which the command bar's archive rows share, keeps the top of Today and the end of Pinned.
+        close(b)
+        store.restoreArchived(b)
+        expect(list(today) == [b, d, c, a], "a Today tab restored from the Library goes to the top of Today, as from Arc's View Archive")
+        store.moveItem(b, to: today, index: 3)
+        close(pins[1])
+        store.restoreArchived(pins[1])
+        expect(list(pinned) == [pins[0], pins[2], pins[1]], "a pinned tab restored from the Library goes to the end of Pinned")
+        store.moveItem(pins[1], to: pinned, index: 1)
+
+        // Folders live in Pinned (createFolder(combining:with:)).
+        let folder = store.createFolder(named: "Kept", in: pinned, index: 0).id
+        let inFolder = ["x", "y", "z"].map { store.createTab(url: "https://example.com/here-\($0)", in: sid, parent: folder).id }
+        expect(list(folder) == inFolder, "with new tabs at the bottom, a folder fills in order")
+        close(inFolder[1])
+        store.reopenLastClosed()
+        expect(list(folder) == inFolder, "a tab closed out of a folder comes back at its place in it")
+        close(inFolder[1])
+        store.restoreArchived(inFolder[1])
+        expect(list(folder) == inFolder, "and from the Library too")
+
+        close(inFolder[1])
+        store.moveItem(inFolder[0], to: pinned, index: nil)
+        store.moveItem(inFolder[2], to: pinned, index: nil)
+        store.deleteFolder(folder)
+        expect(store.reopenLastClosed() == .archived(inFolder[1]) && list(pinned) == pins + [inFolder[0], inFolder[2], inFolder[1]],
+               "a tab whose folder is gone comes back at the end of Pinned, not at its place in the folder")
+
+        store.settings.reopenClosedTabCurrentSpaceOnly = true
+        close(c)
+        expect(store.reopenLastClosed() == .archived(c) && list(today) == order && store.focusedSpaceID == sid,
+               "with \"Reopen tabs from this Space only\" on, the tab comes back where it was in this Space")
+        store.settings.reopenClosedTabCurrentSpaceOnly = false
+
+        let gone = store.createSpace(title: "Reopen Gone", emoji: "🕳️", focus: false).id
+        let away = ["g", "h"].map { store.createTab(url: "https://example.com/here-\($0)", in: gone, select: false).id }
+        close(away[1])
+        store.moveItem(away[0], to: today, index: nil)
+        store.deleteSpace(gone)
+        expect(store.reopenLastClosed() == .archived(away[1]) && list(today) == [away[1]] + order + [away[0]] && store.focusedSpaceID == sid,
+               "a tab whose space is gone comes back at the top of this space's Today, not at its place in the other's")
+        expect(store.integrityProblems().isEmpty, "and the sidebar stays sound")
+    }
+
+    /// ⇧⌘T puts a tab back at the index it was closed from, not next to the neighbours it had, as Arc 1.176.0
+    /// does (measured by hand): with Today A, B, C, D, E, close C, then move E to the top or open a new tab
+    /// at the top, and C comes back at index 2 either way.
+    @MainActor
+    private static func reopenClosedTabAfterTheListChanged() {
+        let clock = ManualScheduler()
+        let store = AppComposition(clock: clock).store
+        store.clearArchive()
+        let newTabsAtTop = store.settings.newTabsAtTop
+        defer { store.settings.newTabsAtTop = newTabsAtTop }
+        func list(_ container: UUID) -> [UUID] { store.children(of: container).map(\.id) }
+        /// A fresh Space whose Today reads A, B, C, D, E from the top, with C closed.
+        func spaceWithCClosed(_ title: String) -> (sid: UUID, today: UUID, tabs: [UUID])? {
+            store.settings.newTabsAtTop = false
+            let sid = store.createSpace(title: title, emoji: "📍", focus: true).id
+            guard let space = store.space(sid) else { return nil }
+            let tabs = ["a", "b", "c", "d", "e"].map { store.createTab(url: "https://example.com/index-\($0)", in: sid).id }
+            expect(list(space.todayContainerID) == tabs, "Today reads A, B, C, D, E from the top")
+            store.archiveTab(tabs[2], reason: .manual)
+            clock.advance(by: 1)
+            return (sid, space.todayContainerID, tabs)
+        }
+
+        guard let moved = spaceWithCClosed("Reopen Moved") else { return expect(false, "the space is made") }
+        let (a, b, c, d, e) = (moved.tabs[0], moved.tabs[1], moved.tabs[2], moved.tabs[3], moved.tabs[4])
+        store.moveItem(e, to: moved.today, index: 0)
+        expect(list(moved.today) == [e, a, b, d], "E moved to the top of Today while C is closed")
+        expect(store.reopenLastClosed() == .archived(c) && list(moved.today) == [e, a, c, b, d],
+               "⇧⌘T after E moved to the top puts C back at its old index, E, A, C, B, D, as in Arc 1.176.0, not next to its old neighbours (E, A, B, C, D)")
+
+        guard let opened = spaceWithCClosed("Reopen New") else { return expect(false, "the second space is made") }
+        let (a2, b2, c2, d2, e2) = (opened.tabs[0], opened.tabs[1], opened.tabs[2], opened.tabs[3], opened.tabs[4])
+        store.settings.newTabsAtTop = true
+        let n = store.createTab(url: "https://example.com/index-n", in: opened.sid).id
+        expect(list(opened.today) == [n, a2, b2, d2, e2], "a new tab goes to the top of Today while C is closed")
+        expect(store.reopenLastClosed() == .archived(c2) && list(opened.today) == [n, a2, c2, b2, d2, e2],
+               "⇧⌘T after a new tab opened at the top puts C back at its old index, N, A, C, B, D, E, as in Arc 1.176.0, not next to its old neighbours (N, A, B, C, D, E)")
+        expect(store.integrityProblems().isEmpty, "and the sidebar stays sound")
+    }
+
+    // promise: #1067
+    /// Arc's ⌥-drag (#1067, Arc 1.175): a new tab of the dragged tab's page goes where it's let go and is the one
+    /// open; the dragged tab stays where it was. Into Today between two tabs, into a folder at its top, into the
+    /// pinned list (pinned there), and a favorite's copy is a plain tab where it lands.
+    @MainActor
+    private static func optionDragCopiesTab() {
+        let store = AppComposition(clock: ManualScheduler()).store
+        let sid = store.createSpace(title: "Copies", emoji: "🐑").id
+        guard let space = store.space(sid) else { return expect(false, "the space is made") }
+        let one = store.createTab(url: "https://example.com/1", title: "One", in: sid, select: false)
+        let two = store.createTab(url: "https://example.com/2", title: "Two", in: sid, select: false)
+        let three = store.createTab(url: "https://example.com/3", title: "Three", in: sid)
+        let today = space.todayContainerID
+        let at = store.children(of: today).map(\.id).firstIndex(of: three.id)! + 1
+        guard let copy = store.copyTab(two.id, to: today, index: at) else { return expect(false, "a tab copies (#1067)") }
+        let rows = store.children(of: today).map(\.id)
+        expect(rows.contains(two.id) && rows.firstIndex(of: copy.id) == at && copy.id != two.id,
+               "the copy goes where it was let go, and the dragged tab stays where it was")
+        expect(store.item(copy.id)?.tab?.url == "https://example.com/2" && store.selectedTabID == copy.id,
+               "it is a new tab of the same page, and the one open, as in Arc")
+
+        let folder = store.createFolder(named: "Folder", in: today)
+        guard let inFolder = store.copyTab(one.id, to: folder.id, index: 0) else { return expect(false, "a tab copies into a folder") }
+        expect(store.item(folder.id)?.children.first == inFolder.id && store.children(of: today).contains { $0.id == one.id },
+               "into a folder at its top, the dragged tab staying in Today")
+
+        guard let pinned = store.copyTab(one.id, to: space.pinnedContainerID, index: 0) else { return expect(false, "a tab copies into pinned") }
+        expect(store.isPinned(pinned.id) && !store.isPinned(one.id), "into the pinned list it is pinned, and the original isn't")
+
+        store.addToFavorites(two.id, in: sid)
+        guard let fromFavorite = store.copyTab(two.id, to: today, index: 0) else { return expect(false, "a favorite copies") }
+        expect(store.children(of: today).first?.id == fromFavorite.id && store.children(of: space.favoritesContainerID).contains { $0.id == two.id },
+               "a favorite's copy is a tab where it lands, and the favorite stays")
+        expect(store.integrityProblems().isEmpty, "and the sidebar stays sound")
+    }
+
     // promise: #600
     /// Arc's Duplicate on a tab's, a favorite's and a split's menu (#600), checked in Arc 1.173.1:
     /// the copy goes right after the original, in the same list (a pinned tab's copy is pinned), and
@@ -4216,6 +5072,61 @@ enum StoreTests {
         expect(one == many && one == [2, 1, 0], "a batch archives in the order one-by-one archiving did (\(one) vs \(many))")
     }
 
+    /// Two macOS users on one MacBook, each with its own Cra and the same folder synced by OneDrive (Discord #help,
+    /// 30 Nov): the hardware alone named both, so each took the other's bundle for its own and wrote over it. Now the
+    /// second user is asked about the first's bundle and the two keep each other's changes. A bundle an older Cra wrote
+    /// here, under the hardware alone, stays this Mac's own after the update; the other user's is applied.
+    @MainActor
+    private static func twoUsersOfOneMacSync() {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("cra-sync-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let hw = "6B29FC40-CA47-1067-B31D-00DD010662DA"
+        let clockW = ManualScheduler(), clockP = ManualScheduler(now: clockW.now)
+        let work = SidebarStore(clock: clockW), personal = SidebarStore(clock: clockP)
+        _ = work.createSpace(title: "Work Space", emoji: "💼")
+        let syncW = SettingsSyncService(store: work, clock: clockW, device: "MacBook Pro", hardware: (hw, 501))
+        let syncP = SettingsSyncService(store: personal, clock: clockP, device: "MacBook Pro", hardware: (hw, 502))
+        expect(syncW.deviceID != syncP.deviceID, "two users of one Mac are two devices in the folder")
+        expect(syncW.enable(folder: folder) == .synced, "the first user writes its bundle")
+        guard case .bundleFound = syncP.enable(folder: folder) else {
+            return expect(false, "the second user of the same Mac is asked about the first's bundle, not handed it as its own")
+        }
+        syncP.useRemote()
+        expect(personal.orderedSpaces.map(\.title).contains("Work Space"), "and takes its sidebar")
+        clockW.advance(by: 10); clockP.advance(by: 10)
+        _ = personal.createSpace(title: "Personal Later", emoji: "🏠", focus: false)
+        syncP.poll()
+        syncW.poll()
+        expect(work.orderedSpaces.map(\.title).contains("Personal Later"), "a space made by the second user reaches the first")
+        clockW.advance(by: 10); clockP.advance(by: 10)
+        _ = work.createSpace(title: "Work Later", emoji: "🕐", focus: false)
+        syncW.poll()
+        syncP.poll()
+        expect(personal.orderedSpaces.map(\.title).contains("Work Later"), "and one made by the first reaches the second")
+        syncW.disable()
+        syncP.disable()
+
+        // After the update: a Mac's last bundle in the folder names the hardware alone.
+        let upgraded = FileManager.default.temporaryDirectory.appendingPathComponent("cra-sync-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: upgraded, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: upgraded) }
+        let mac = SidebarStore(clock: clockW)
+        let older = SettingsSyncService(store: mac, clock: clockW, device: "MacBook Pro",
+                                        deviceID: SettingsSyncService.deviceID(seed: SettingsSync.legacyDeviceSeed(hardwareUUID: hw)))
+        expect(older.enable(folder: upgraded) == .synced, "an older Cra wrote its bundle under the hardware alone")
+        older.flushSaves()
+        clockW.advance(by: 10)
+        let updated = SettingsSyncService(store: mac, clock: clockW, device: "MacBook Pro", hardware: (hw, 501))
+        let known = updated.otherDevices
+        let revision = mac.revision
+        updated.poll()
+        expect(updated.isEnabled && updated.otherDevices == known && mac.revision == revision,
+               "the updated Cra knows its own last bundle and doesn't apply it")
+        older.disable()
+        updated.disable()
+    }
+
     /// Two Macs on one sync folder: the second takes the first's sidebar, a change on either reaches
     /// the other on its next look, a Mac never applies its own write, a half-synced bundle waits.
     @MainActor
@@ -4260,8 +5171,8 @@ enum StoreTests {
 
         let own = SettingsSyncService(store: b, clock: clockB).deviceID
         expect(own.count == 32 && own == SettingsSyncService(store: a, clock: clockA).deviceID
-               && own != SettingsSyncService.deviceID(hardwareUUID: "6B29FC40-CA47-1067-B31D-00DD010662DA"),
-               "a Mac is known in the folder by a hash of its hardware, the same each launch")
+               && own != SettingsSyncService.deviceID(seed: SettingsSync.legacyDeviceSeed(hardwareUUID: "6B29FC40-CA47-1067-B31D-00DD010662DA")),
+               "a Mac is known in the folder by a hash of its hardware and user, the same each launch")
         // Migration Assistant gives the new Mac the old one's name: the two still sync.
         let twin = SidebarStore(clock: ManualScheduler(now: clockA.now))
         let syncTwin = SettingsSyncService(store: twin, clock: clockA, device: "Studio", deviceID: "studio-new")
@@ -4323,6 +5234,7 @@ enum StoreTests {
         iCloudSync(first: a, firstClock: clockA)
         syncGoesOnWithoutAsking()
         syncWritesSoonAfterAChange()
+        syncWaitsForTheFolderOffTheMainThread()
         syncLooksWithoutEncodingWhatDidNotChange()
         syncPutsAMixedBundleRight()
         syncPutsAFileThatNeverArrivesRight()
@@ -4332,6 +5244,8 @@ enum StoreTests {
         syncKeepsASettingChangedBeforeTheOtherMacWrote()
         syncKeepsATabSeenOnTheOtherMac()
         syncKeepsATabSeenHereThatTheOtherMacArchivedFirst()
+        syncEasels()
+        syncCarriesOutPinsFromThePhone()
     }
 
     /// A tab closed on one Mac came back (reported by a user, 13 Nov 2026). The other Mac still
@@ -4640,6 +5554,43 @@ enum StoreTests {
     }
 
     // promise: #598
+    // promise: #957
+    /// Another process holding the sync folder (iCloud's file provider while it syncs, a write in progress) never
+    /// holds the main thread: the look waits for the folder off it, then looks. On 0.1.59 a coordinated read on the
+    /// main thread waited instead, three launch hangs of up to 7.8 s (#957).
+    @MainActor
+    private static func syncWaitsForTheFolderOffTheMainThread() {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("cra-sync-wait-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let clock = ManualScheduler()
+        let a = SidebarStore(clock: clock)
+        let sync = SettingsSyncService(store: a, clock: clock, device: "Studio", deviceID: "studio")
+        expect(sync.enable(folder: folder) == .synced, "sync is on, with this Mac's bundle written")
+        sync.waitsForFolderOffMain = true  // as the app does (LiveScheduler)
+        let manifest = folder.appendingPathComponent(SettingsSync.folderName).appendingPathComponent(SettingsSync.manifestName)
+        // The manifest gone: the look writes the bundle again, so it can be seen to have run.
+        try? FileManager.default.removeItem(at: manifest)
+        // Another writer's claim on the manifest, held for 1.5 s.
+        let claimed = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: manifest, options: [], error: nil) { _ in
+                claimed.signal()
+                Thread.sleep(forTimeInterval: 1.5)
+            }
+        }
+        claimed.wait()
+        let start = Date()
+        var looked = false
+        sync.poll { looked = true }
+        let held = Date().timeIntervalSince(start)
+        expect(held < 0.3, "a busy folder doesn't hold the main thread (held for \(String(format: "%.2f", held)) s)")
+        let deadline = Date().addingTimeInterval(5)
+        while !looked && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        expect(looked && FileManager.default.fileExists(atPath: manifest.path), "once the folder is free the look runs and writes the bundle again")
+        sync.disable()
+    }
+
     /// A change made here was written only at the next 30-second look. It goes up 3 s after the last
     /// change; a tab switch alone (last-active times) waits for the look, as before.
     @MainActor
@@ -5041,6 +5992,1611 @@ enum StoreTests {
         syncA.disable(); syncC.disable()
     }
 
+    // MARK: Easels in the sync bundle
+
+    /// Two Macs syncing through one folder, each with its own easel folder: the services in this
+    /// process share one data folder, so each gets its own `easels:`.
+    @MainActor
+    private final class EaselMacs {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cra-sync-easels-\(UUID().uuidString)", isDirectory: true)
+        let root: URL, bundle: URL, easelsA: URL, easelsB: URL
+        let clockA = ManualScheduler(), clockB: ManualScheduler
+        let a: SidebarStore, b: SidebarStore
+        let syncA: SettingsSyncService, syncB: SettingsSyncService
+
+        /// Both Macs synced: the first turns sync on with `easels` saved, the second uses its sidebar.
+        /// `olderSecond`: the second took that bundle on a Cra without easel sync, then updated.
+        init(_ easels: [(Easel, [String: Data])] = [], olderSecond: Bool = false) {
+            root = dir.appendingPathComponent("sync", isDirectory: true)
+            bundle = root.appendingPathComponent(SettingsSync.folderName, isDirectory: true)
+            easelsA = dir.appendingPathComponent("a/Easels", isDirectory: true)
+            easelsB = dir.appendingPathComponent("b/Easels", isDirectory: true)
+            clockB = ManualScheduler(now: clockA.now)
+            a = SidebarStore(clock: clockA)
+            b = SidebarStore(clock: clockB)
+            try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            for (easel, pictures) in easels { StoreTests.saveEasel(easel, pictures: pictures, in: easelsA) }
+            syncA = SettingsSyncService(store: a, clock: clockA, device: "Studio", deviceID: "studio", easels: easelsA)
+            syncB = SettingsSyncService(store: b, clock: clockB, device: "MacBook", deviceID: "macbook", easels: easelsB)
+            syncA.runPictures = StoreTests.picturesInPlace
+            syncB.runPictures = StoreTests.picturesInPlace
+            StoreTests.expect(syncA.enable(folder: root) == .synced, "the first Mac syncs through a folder")
+            let written = manifest
+            if olderSecond, var unknown = written {
+                unknown.easels = nil
+                write(unknown)
+            }
+            guard case .bundleFound = syncB.enable(folder: root) else { StoreTests.expect(false, "the second Mac is asked once"); return }
+            syncB.useRemote()
+            if olderSecond, let written { write(written) }
+        }
+
+        var manifest: SyncManifest? {
+            let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
+            return (try? Data(contentsOf: bundle.appendingPathComponent(SettingsSync.manifestName))).flatMap { try? decoder.decode(SyncManifest.self, from: $0) }
+        }
+
+        func write(_ manifest: SyncManifest) {
+            let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]; encoder.dateEncodingStrategy = .iso8601
+            try? encoder.encode(manifest).write(to: bundle.appendingPathComponent(SettingsSync.manifestName))
+        }
+
+        /// A change on the first Mac, then a look on each.
+        func syncAToB() {
+            clockA.advance(by: 10); syncA.poll()
+            clockB.advance(by: 10); syncB.poll()
+        }
+
+        func done() {
+            syncA.disable(); syncB.disable()
+            try? FileManager.default.removeItem(at: dir)
+        }
+    }
+
+    /// Runs a picture task where it is handed over: a look is done when `poll()` returns.
+    @MainActor
+    private static func picturesInPlace(_ work: SettingsSyncService.PictureWork,
+                                        _ done: @escaping @MainActor @Sendable (SettingsSyncService.PictureWork.Result) -> Void) {
+        done(work.run())
+    }
+
+    /// What Export… or Import… answers when its picture tasks run in place; nil when it hasn't answered.
+    @MainActor
+    private static func answer(_ start: (@escaping @MainActor (String?) -> Void) -> Void) -> String?? {
+        var said: String?? = nil
+        start { said = .some($0) }
+        return said
+    }
+
+    /// Picture tasks handed over and not run yet: a test runs them when it chooses, as the thread they go to would.
+    @MainActor
+    private final class HeldPictures {
+        var tasks: [() -> Void] = []
+
+        func hold(_ sync: SettingsSyncService) {
+            sync.runPictures = { [unowned self] work, done in tasks.append { done(work.run()) } }
+        }
+
+        func runAll() {
+            let run = tasks
+            tasks = []
+            for task in run { task() }
+        }
+    }
+
+    /// Saves an easel the way the canvas does: its JSON, and its pictures in the folder of its id.
+    private static func saveEasel(_ easel: Easel, pictures: [String: Data] = [:], in folder: URL) {
+        let pictureFolder = folder.appendingPathComponent(easel.id.uuidString, isDirectory: true)
+        try? FileManager.default.createDirectory(at: pictureFolder, withIntermediateDirectories: true)
+        for (name, data) in pictures { try? data.write(to: pictureFolder.appendingPathComponent(name)) }
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]; encoder.dateEncodingStrategy = .iso8601
+        try? encoder.encode(easel).write(to: folder.appendingPathComponent(easel.id.uuidString + ".json"), options: .atomic)
+    }
+
+    private static func loadEasel(_ id: UUID, in folder: URL) -> Easel? {
+        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
+        return (try? Data(contentsOf: folder.appendingPathComponent(id.uuidString + ".json"))).flatMap { try? decoder.decode(Easel.self, from: $0) }
+    }
+
+    /// An easel with one picture card, and that picture's bytes by name.
+    private static func pictured(_ title: String) -> (Easel, [String: Data]) {
+        let name = UUID().uuidString + ".png"
+        let card = Easel.Item(kind: .image(file: name), frame: .init(x: 120, y: 160, width: 200, height: 100))
+        return (Easel(title: title, items: [card]), [name: Data("the picture \(name)".utf8)])
+    }
+
+    // promise: #829
+    /// Arc Search's "Pin to Space:": a phone's `phone-pins-<device>.json` beside the bundle. The Mac that looks first pins
+    /// the page at the end of the Space's pinned tabs (or in its folder), archives the tab the phone unpinned, and lists
+    /// both in its manifest; the other Mac gets the tab with the bundle and carries out nothing twice; a pin unpinned on
+    /// the Mac never comes back while the phone's file still holds it.
+    @MainActor
+    private static func syncCarriesOutPinsFromThePhone() {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("cra-sync-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let clockA = ManualScheduler(), clockB = ManualScheduler(now: clockA.now)
+        let a = SidebarStore(clock: clockA), b = SidebarStore(clock: clockB)
+        let space = a.orderedSpaces[0]
+        let old = a.createTab(url: "https://old.example/", in: space.id, pinned: true, select: false)
+        let reading = a.createFolder(named: "Reading", in: space.pinnedContainerID)
+        let syncA = SettingsSyncService(store: a, clock: clockA, device: "Studio", deviceID: "studio")
+        let syncB = SettingsSyncService(store: b, clock: clockB, device: "MacBook", deviceID: "macbook")
+        expect(syncA.enable(folder: folder) == .synced, "the first Mac writes its bundle")
+        guard case .bundleFound = syncB.enable(folder: folder) else { return expect(false, "the second Mac finds it") }
+        syncB.useRemote()
+        expect(a.isPinned(old.id) && b.isPinned(old.id), "both Macs have the pinned tab")
+
+        let bundle = folder.appendingPathComponent(SettingsSync.folderName)
+        let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
+        let pin = PhonePins.Request.pin(url: "https://phone.example/later", title: "Later", spaceID: space.id, at: clockA.now)
+        let filed = PhonePins.Request.pin(url: "https://phone.example/filed", title: "Filed", spaceID: space.id, folderID: reading.id,
+                                          at: clockA.now.addingTimeInterval(1))
+        let unpin = PhonePins.Request.unpin(tabID: old.id, at: clockA.now.addingTimeInterval(2))
+        let phone = PhonePins(requests: [pin, filed, unpin])
+        try? encoder.encode(phone).write(to: bundle.appendingPathComponent(PhonePins.fileName(device: "PHONE-1")))
+        // A second phone's file iCloud hasn't brought down, and a name that isn't a phone's: neither is read.
+        try? Data("{}".utf8).write(to: bundle.appendingPathComponent(".phone-pins-PHONE-2.json.icloud"))
+        try? encoder.encode(PhonePins(requests: [.pin(url: "https://no.example/", title: "No", spaceID: space.id, at: clockA.now)]))
+            .write(to: bundle.appendingPathComponent("phone-pins-../x.json".replacingOccurrences(of: "/", with: "_")))
+
+        clockA.advance(by: 10)
+        syncA.poll()
+        let pinned = a.children(of: space.pinnedContainerID).map(\.id)
+        expect(pinned.last == pin.id && a.item(pin.id)?.tab?.url == "https://phone.example/later" && a.item(pin.id)?.tab?.savedTitle == "Later",
+               "the phone's pin is the last pinned tab, with the request's id (\(pinned))")
+        expect(a.children(of: reading.id).map(\.id) == [filed.id], "a pin to a folder lands in it")
+        expect(a.item(old.id) == nil && a.archive.first?.id == old.id && a.archive.first?.wasPinned == true,
+               "the tab the phone unpinned is archived")
+        expect(!a.allTabs().contains { $0.tab?.url == "https://no.example/" }, "only a phone's own file name is read")
+        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
+        let manifestURL = bundle.appendingPathComponent(SettingsSync.manifestName)
+        let listed = (try? Data(contentsOf: manifestURL)).flatMap { try? decoder.decode(SyncManifest.self, from: $0) }?.phonePinsHandled ?? [:]
+        expect(Set(listed.keys) == [pin.id, filed.id, unpin.id], "the manifest lists what was handled, for the phone to drop")
+        expect(a.integrityProblems().isEmpty, "the sidebar is sound")
+
+        clockB.advance(by: 20)
+        syncB.poll()
+        expect(b.children(of: space.pinnedContainerID).map(\.id) == pinned && b.children(of: reading.id).map(\.id) == [filed.id],
+               "the second Mac gets the pins with the bundle, once")
+        expect(b.item(old.id) == nil, "and the unpin")
+        let manifest = try? Data(contentsOf: manifestURL)
+        syncB.poll()
+        expect((try? Data(contentsOf: manifestURL)) == manifest, "nothing is carried out twice: a look writes nothing new")
+
+        // Unpinned on the Mac while the phone's file still holds the request: it stays unpinned on both.
+        clockA.advance(by: 30)
+        a.archiveTab(pin.id, reason: .manual)
+        syncA.poll()
+        clockB.advance(by: 40)
+        syncB.poll()
+        syncA.poll()
+        expect(a.item(pin.id) == nil && b.item(pin.id) == nil, "a request handled once never pins again")
+
+        // A Mac relaunched remembers what it handled, and so does one that turned sync off and on again. (The two Macs
+        // share one sync.json here: the second stops first, and the first's waiting save is written before the relaunch.)
+        syncB.disable()
+        syncA.flushSaves()
+        let again = SettingsSyncService(store: a, clock: clockA, device: "Studio", deviceID: "studio")
+        again.start()
+        clockA.advance(by: 50)
+        again.poll()
+        expect(a.item(pin.id) == nil, "and so after a relaunch")
+        again.disable()
+        expect(again.enable(folder: folder) == .synced || again.pendingChoice != nil, "sync on again")
+        again.useLocal()
+        again.poll()
+        expect(a.item(pin.id) == nil, "and after Stop Syncing and syncing again")
+        again.disable()
+        syncA.disable()
+    }
+
+    @MainActor
+    private static func syncEasels() {
+        syncCarriesAnEaselAndItsPicture()
+        syncMergesEaselEditsFromBothMacs()
+        syncDeletesAnEaselDeletedOnTheOtherMac()
+        syncPrunesADeletedEaselFromTheBundle()
+        syncLeavesEaselsAloneForAnOlderCrasBundle()
+        syncHoldsABundleWhileAnEaselArrives()
+        importNeverDeletesAnEasel()
+        syncNeverTouchesABadEaselPath()
+        syncWritesSoonAfterAnEaselChange()
+        syncLooksWithoutReadingAnIdleEasel()
+        syncChangesAnOpenEaselOnItsCanvas()
+        syncKeepsTheEaselsOfTheMacThatUpdatedFirst()
+        syncTakesTheRealEaselOverABlankCopy()
+        importKeepsARealEaselOverABlankCopy()
+        syncPutsBackAnEaselFileGoneFromTheFolder()
+        syncNeverSendsAnUnreadableEaselAsDeleted()
+        syncSaysWhenAnEaselCannotBeSaved()
+        syncKeepsTheEaselsOfTheMacThatUpdatedFirstAfterTheOtherWroteOnAnOlderCra()
+        syncNeverSendsAnUnreadableEaselAsDeletedAfterARelaunch()
+        syncHoldsItsBundleWhileAnUnreadableEaselHasNoCopyToSend()
+        useThatSidebarThatFailsAsksAgainOnlyForANewBundle()
+        syncNeverFollowsALinkedEaselsFolder()
+        syncWritesNoPictureThroughALinkedEaselFolder()
+        syncNeverCopiesInALinkedPicture()
+        syncNeverSendsAnEaselFolderItCannotListAsEmpty()
+        syncSaysWhenItCannotListTheEaselFolder()
+        syncWritesWithNoEaselFolder()
+        syncClosesAnOpenEaselDeletedThereAfterAFailedTry()
+        syncCopiesAPictureTheOtherMacGotBack()
+        syncRewritesADamagedPictureInTheFolder()
+        syncTakesNoBundleWhileItCannotListTheEaselFolder()
+        syncStartsNoPictureTaskAgainForAPictureItCannotRead()
+        flushWritesASaveThatWaitsOutItsDelay()
+        easelFolderWatcherReportsASave()
+        syncTakesAnEaselRewrittenBetweenItsLookAndItsApplyAtTheNextLook()
+        syncWritesNoEaselBeforeItsPicturesAreInTheFolder()
+        syncAppliesNothingBeforeThePicturesItLacksAreCopied()
+        syncStartsNoSecondPictureTaskWhileOneRuns()
+        syncAppliesNothingWhenAPictureCopyFails()
+        syncLooksWithoutReadingAPictureOnTheMainThread()
+        syncTakesABundleWrittenWhileItsPicturesCopy()
+        syncWritesNoPictureThroughAFolderLinkedWhileTheTaskWaits()
+        syncSendsAPictureOnceItCanBeReadAgain()
+        exportCopiesItsPicturesOffTheMainThread()
+        importCopiesThePicturesItLacksOffTheMainThread()
+        settingsTurnsExportBackOnOnceItAnswers()
+        exportKeepsThePicturesOfAnEaselDeletedWhileItCopies()
+        exportKeepsAnEaselDeletedBeforeItsPictureCopied()
+        exportKeepsTheFileOfAnEaselRowDeletedWhileItCopies()
+        bundleWriteFollowsNoLinkSwappedInOnceItMayWrite()
+        bundleDirectoryWritesThroughNoLinkAtAnyLevel()
+        exportNamesAPictureItCouldNotWrite()
+        syncSendsAPictureOnceTheBundleTakesItAgain()
+        syncWritesThroughACraLinkTheUserMade()
+        syncWritesThroughACraLinkSetUpOnAnOlderCra()
+        syncPrunesATempFileAWriteLeftBehind()
+        syncReadsNoPictureThroughALinkSwappedInWhileTheTaskWaits()
+        syncReadsNoFIFOSwappedInWhileTheTaskWaits()
+        syncReadsNoFIFONamedAsAnEaselFile()
+        bundleReadWaitsOnNoFIFOSwappedInAfterItsCheck()
+        bundleReadFollowsNoLinkSwappedInAfterItsCheck()
+        exportWritesTheSidebarOfTheEaselsItListed()
+        useThatSidebarHashesAPictureOffTheMainThread()
+        importNamesAPictureGoneBeforeItApplies()
+    }
+
+    // MARK: Picture work off the main thread (#4)
+
+    /// The other Mac writes its easels before its manifest, so a look can find a whole bundle and the apply a moment later
+    /// an easel file the next manifest names (seen with two copies of Cra on one folder, PR #894 review). That is the
+    /// bundle still being written: no fault and no "could not be saved" in Settings, and the next look applies it.
+    @MainActor
+    private static func syncTakesAnEaselRewrittenBetweenItsLookAndItsApplyAtTheNextLook() {
+        let macs = EaselMacs()
+        defer { macs.done() }
+        let id = UUID()
+        saveEasel(Easel(id: id, title: "First"), in: macs.easelsA)
+        macs.syncAToB()
+        expect(loadEasel(id, in: macs.easelsB)?.title == "First", "the second Mac has the easel")
+        // The first Mac writes a second bundle; the second Mac looks at it, and before it applies it the first Mac
+        // writes its third, easel file first.
+        saveEasel(Easel(id: id, title: "Second"), in: macs.easelsA)
+        macs.clockA.advance(by: 10); macs.syncA.poll()
+        macs.syncB.lookedAtBundle = {
+            saveEasel(Easel(id: id, title: "Third"), in: macs.easelsA)
+            macs.clockA.advance(by: 10); macs.syncA.poll()
+        }
+        macs.clockB.advance(by: 10); macs.syncB.poll()
+        macs.syncB.lookedAtBundle = {}
+        expect(macs.syncB.error == nil, "a bundle still being written is no error in Settings: \(macs.syncB.error ?? "")")
+        // The next look finds the third bundle whole and applies it.
+        macs.clockB.advance(by: 10); macs.syncB.poll()
+        expect(loadEasel(id, in: macs.easelsB)?.title == "Third", "the next look applies the easel")
+        expect(macs.syncB.error == nil, "and Settings shows no error")
+    }
+
+    /// A write copies its pictures on a picture task: the easels, the files and the manifest wait for it.
+    @MainActor
+    private static func syncWritesNoEaselBeforeItsPicturesAreInTheFolder() {
+        let macs = EaselMacs()
+        defer { macs.done() }
+        let held = HeldPictures()
+        held.hold(macs.syncA)
+        let (easel, pictures) = pictured("Its picture copied first")
+        saveEasel(easel, pictures: pictures, in: macs.easelsA)
+        macs.clockA.advance(by: 10); macs.syncA.poll()
+        expect(!held.tasks.isEmpty && macs.manifest?.easels?["Easels/\(easel.id.uuidString).json"] == nil,
+               "the bundle doesn't name the easel while its picture is being copied")
+        held.runAll()
+        expect(macs.manifest?.easels?["Easels/\(easel.id.uuidString)/\(pictures.keys.first!)"] != nil,
+               "once the copy is done, the write names the easel and its picture")
+    }
+
+    /// An apply copies the pictures this Mac lacks on a picture task: the easels and the sidebar wait for it.
+    @MainActor
+    private static func syncAppliesNothingBeforeThePicturesItLacksAreCopied() {
+        let macs = EaselMacs()
+        defer { macs.done() }
+        let (easel, pictures) = pictured("Copied in first")
+        saveEasel(easel, pictures: pictures, in: macs.easelsA)
+        let tab = macs.a.createTab(url: "https://example.com/beside-the-easel")
+        macs.clockA.advance(by: 10); macs.syncA.poll()
+        let held = HeldPictures()
+        held.hold(macs.syncB)
+        macs.clockB.advance(by: 10); macs.syncB.poll()
+        // The look hashes the folder's picture first; the apply then copies it.
+        held.runAll()
+        expect(!held.tasks.isEmpty && !macs.b.document.items.contains { $0.id == tab.id } && loadEasel(easel.id, in: macs.easelsB) == nil,
+               "neither the sidebar nor the easel is applied while the picture is being copied")
+        held.runAll()
+        expect(macs.b.document.items.contains { $0.id == tab.id } && loadEasel(easel.id, in: macs.easelsB) == easel,
+               "once it is here, both are")
+    }
+
+    @MainActor
+    private static func syncStartsNoSecondPictureTaskWhileOneRuns() {
+        let macs = EaselMacs()
+        defer { macs.done() }
+        let (easel, pictures) = pictured("Being copied")
+        saveEasel(easel, pictures: pictures, in: macs.easelsA)
+        let held = HeldPictures()
+        held.hold(macs.syncA)
+        macs.clockA.advance(by: 10); macs.syncA.poll()
+        macs.syncA.poll()
+        macs.clockA.advance(by: 30)
+        expect(held.tasks.count == 1, "a look while a picture task runs waits for it (\(held.tasks.count) tasks)")
+    }
+
+    /// A picture copy that fails leaves the sidebar and the easels as they were, and Settings says why.
+    @MainActor
+    private static func syncAppliesNothingWhenAPictureCopyFails() {
+        let macs = EaselMacs()
+        defer { macs.done() }
+        let (easel, pictures) = pictured("Its copy fails")
+        saveEasel(easel, pictures: pictures, in: macs.easelsA)
+        let tab = macs.a.createTab(url: "https://example.com/beside-a-failed-copy")
+        macs.clockA.advance(by: 10); macs.syncA.poll()
+        let held = HeldPictures()
+        held.hold(macs.syncB)
+        macs.clockB.advance(by: 10); macs.syncB.poll()
+        held.runAll()
+        // Between the look and the copy, the folder's picture changes.
+        try? Data("other bytes".utf8).write(to: macs.bundle.appendingPathComponent("\(SettingsSync.easelsName)/\(easel.id.uuidString)/\(pictures.keys.first!)"))
+        held.runAll()
+        expect(!macs.b.document.items.contains { $0.id == tab.id } && loadEasel(easel.id, in: macs.easelsB) == nil && macs.syncB.error != nil,
+               "nothing else is applied, and Settings says the easels couldn't be saved")
+    }
+
+    /// A look hashes a picture it hasn't seen on a picture task, not on the main thread.
+    @MainActor
+    private static func syncLooksWithoutReadingAPictureOnTheMainThread() {
+        let macs = EaselMacs()
+        defer { macs.done() }
+        let (easel, pictures) = pictured("Hashed off the main thread")
+        saveEasel(easel, pictures: pictures, in: macs.easelsA)
+        macs.clockA.advance(by: 10); macs.syncA.poll()
+        let held = HeldPictures()
+        held.hold(macs.syncB)
+        let reads = macs.syncB.easelReads
+        macs.clockB.advance(by: 10); macs.syncB.poll()
+        expect(held.tasks.count == 1 && macs.syncB.easelReads == reads + 1,
+               "the look reads only the easel's JSON, and hands the picture to a task (\(macs.syncB.easelReads - reads) reads)")
+    }
+
+    /// Another Mac wrote while this one copied its pictures, and the write that followed went over that bundle unseen.
+    @MainActor
+    private static func syncTakesABundleWrittenWhileItsPicturesCopy() {
+        let macs = EaselMacs()
+        defer { macs.done() }
+        let held = HeldPictures()
+        held.hold(macs.syncA)
+        let (easel, pictures) = pictured("Copied while the other Mac writes")
+        saveEasel(easel, pictures: pictures, in: macs.easelsA)
+        macs.clockA.advance(by: 10); macs.syncA.poll()
+        let tab = macs.b.createTab(url: "https://example.com/written-meanwhile")
+        macs.clockB.advance(by: 10); macs.syncB.poll()
+        held.runAll()
+        expect(macs.a.document.items.contains { $0.id == tab.id }, "once its pictures are copied, the first Mac takes the bundle written meanwhile")
+    }
+
+    /// A peer put a link in place of an easel's picture folder while the picture task waited: the copy went through it.
+    @MainActor
+    private static func syncWritesNoPictureThroughAFolderLinkedWhileTheTaskWaits() {
+        let macs = EaselMacs()
+        defer { macs.done() }
+        let outside = outsideFolder(in: macs)
+        let held = HeldPictures()
+        held.hold(macs.syncA)
+        let (easel, pictures) = pictured("Relinked while its copy waits")
+        saveEasel(easel, pictures: pictures, in: macs.easelsA)
+        macs.clockA.advance(by: 10); macs.syncA.poll()
+        let pictureFolder = macs.bundle.appendingPathComponent("\(SettingsSync.easelsName)/\(easel.id.uuidString)")
+        try? FileManager.default.createDirectory(at: pictureFolder.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? FileManager.default.createSymbolicLink(at: pictureFolder, withDestinationURL: outside)
+        held.runAll()
+        let left = (try? FileManager.default.subpathsOfDirectory(atPath: outside.path))?.sorted()
+        expect(left == ["keep.txt", "sub", "sub/x.txt"], "the folder the link points at gets no picture (\(left ?? []))")
+    }
+
+    /// A picture this Mac couldn't read stayed out of the bundle once its permissions were fixed, which change
+    /// neither its size nor its date.
+    @MainActor
+    private static func syncSendsAPictureOnceItCanBeReadAgain() {
+        let macs = EaselMacs()
+        let (easel, pictures) = pictured("Readable again")
+        let name = pictures.keys.first!
+        let picture = macs.easelsA.appendingPathComponent("\(easel.id.uuidString)/\(name)")
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: picture.path)
+            macs.done()
+        }
+        saveEasel(easel, pictures: pictures, in: macs.easelsA)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: picture.path)
+        macs.clockA.advance(by: 10); macs.syncA.poll()
+        try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: picture.path)
+        macs.clockA.advance(by: 30)
+        expect(macs.manifest?.easels?["\(SettingsSync.easelsName)/\(easel.id.uuidString)/\(name)"] != nil,
+               "the next look sends the picture it can read again")
+    }
+
+    /// Export… read, hashed and copied its pictures on the main thread, and Settings hung until they were done.
+    @MainActor
+    private static func exportCopiesItsPicturesOffTheMainThread() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cra-export-off-main-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let easels = dir.appendingPathComponent("Easels", isDirectory: true)
+        let (easel, pictures) = pictured("Exported off the main thread")
+        saveEasel(easel, pictures: pictures, in: easels)
+        let clock = ManualScheduler()
+        let sync = SettingsSyncService(store: SidebarStore(clock: clock), clock: clock, device: "Studio", deviceID: "studio", easels: easels)
+        let held = HeldPictures()
+        held.hold(sync)
+        sync.export(to: dir.appendingPathComponent("export", isDirectory: true)) { _ in }
+        expect(held.tasks.count == 1, "Export… hands its picture copy to a task (\(held.tasks.count) tasks)")
+    }
+
+    /// What Export… leaves in its folder when the user deletes an easel, which has a row, while its picture copy waits;
+    /// `exportedBefore`: the folder holds its pictures from an earlier Export…, and a second easel's picture is copied.
+    @MainActor
+    private static func exportAfterDeletingAnEaselWhileItsCopyWaits(exportedBefore: Bool)
+        -> (easel: Easel, manifest: SyncManifest?, sidebar: String?, folder: URL, dir: URL) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cra-export-deleted-\(UUID().uuidString)", isDirectory: true)
+        let easels = dir.appendingPathComponent("Easels", isDirectory: true), exported = dir.appendingPathComponent("export", isDirectory: true)
+        let (easel, pictures) = pictured("Deleted while Export… copies")
+        saveEasel(easel, pictures: pictures, in: easels)
+        let clock = ManualScheduler()
+        let store = SidebarStore(clock: clock)
+        _ = store.createTab(url: easel.url)
+        let sync = SettingsSyncService(store: store, clock: clock, device: "Studio", deviceID: "studio", easels: easels)
+        if exportedBefore {
+            sync.runPictures = picturesInPlace
+            expect(answer { sync.export(to: exported, done: $0) } == .some(nil), "the first Export… writes the easel and its picture")
+            let (other, otherPictures) = pictured("Copied by the second Export…")
+            saveEasel(other, pictures: otherPictures, in: easels)
+        }
+        let held = HeldPictures()
+        held.hold(sync)
+        var said: String?? = nil
+        sync.export(to: exported) { said = .some($0) }
+        EaselFolder.remove(easel.id, in: easels)
+        held.runAll()
+        expect(said == .some(nil), "Export… answers that it exported (\(String(describing: said)))")
+        let folder = exported.appendingPathComponent(SettingsSync.folderName, isDirectory: true)
+        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
+        let manifest = (try? Data(contentsOf: folder.appendingPathComponent(SettingsSync.manifestName)))
+            .flatMap { try? decoder.decode(SyncManifest.self, from: $0) }
+        let sidebar = (try? Data(contentsOf: folder.appendingPathComponent(SettingsSync.sidebarName))).map { String(decoding: $0, as: UTF8.self) }
+        return (easel, manifest, sidebar, folder, dir)
+    }
+
+    /// Whether the export names the easel's JSON, and holds every file its manifest names.
+    private static func exportHoldsTheEaselAndWhatItNames(_ easel: Easel, _ manifest: SyncManifest?, in folder: URL) -> Bool {
+        guard let named = manifest?.easels else { return false }
+        let held = named.keys.allSatisfy { FileManager.default.fileExists(atPath: folder.appendingPathComponent($0).path) }
+        return held && named["\(SettingsSync.easelsName)/\(easel.id.uuidString).json"] != nil
+    }
+
+    /// An easel deleted while Export… copied another's picture kept its JSON in the export and lost the pictures an
+    /// earlier Export… had put there (Greptile, PR #894).
+    @MainActor
+    private static func exportKeepsThePicturesOfAnEaselDeletedWhileItCopies() {
+        let (easel, manifest, _, folder, dir) = exportAfterDeletingAnEaselWhileItsCopyWaits(exportedBefore: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        expect(exportHoldsTheEaselAndWhatItNames(easel, manifest, in: folder),
+               "the export holds the deleted easel and every picture it names (\(manifest?.easels?.keys.sorted() ?? []))")
+    }
+
+    /// An easel deleted while Export… waited to copy its picture went into the export naming a picture it didn't hold.
+    @MainActor
+    private static func exportKeepsAnEaselDeletedBeforeItsPictureCopied() {
+        let (easel, manifest, _, folder, dir) = exportAfterDeletingAnEaselWhileItsCopyWaits(exportedBefore: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        expect(exportHoldsTheEaselAndWhatItNames(easel, manifest, in: folder),
+               "the export holds the deleted easel and every picture it names (\(manifest?.easels?.keys.sorted() ?? []))")
+    }
+
+    /// An easel deleted while Export… copied left its row in the exported sidebar without its file: Import of that export
+    /// opened the row as a blank easel.
+    @MainActor
+    private static func exportKeepsTheFileOfAnEaselRowDeletedWhileItCopies() {
+        let (easel, manifest, sidebar, _, dir) = exportAfterDeletingAnEaselWhileItsCopyWaits(exportedBefore: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let row = sidebar?.contains(easel.id.uuidString) == true
+        let file = manifest?.easels?["\(SettingsSync.easelsName)/\(easel.id.uuidString).json"] != nil
+        expect(row == file, "the export holds the deleted easel's row with its file, or neither (row: \(row), file: \(file))")
+    }
+
+    /// A peer swapped an easel's picture folder in the bundle for a link once the coordinator let the write go, after
+    /// any check: the write followed the link out of the bundle.
+    @MainActor
+    private static func bundleWriteFollowsNoLinkSwappedInOnceItMayWrite() {
+        let macs = EaselMacs()
+        defer { macs.done() }
+        let outside = outsideFolder(in: macs)
+        let id = UUID().uuidString
+        let pictureFolder = macs.bundle.appendingPathComponent("\(SettingsSync.easelsName)/\(id)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: pictureFolder, withIntermediateDirectories: true)
+        try? SettingsSyncService.coordinatedWrite(Data("a picture".utf8), to: "\(SettingsSync.easelsName)/\(id)/p.png", in: macs.bundle) {
+            try? FileManager.default.removeItem(at: pictureFolder)
+            try? FileManager.default.createSymbolicLink(at: pictureFolder, withDestinationURL: outside)
+        }
+        let left = (try? FileManager.default.subpathsOfDirectory(atPath: outside.path))?.sorted()
+        expect(left == ["keep.txt", "sub", "sub/x.txt"], "the folder the link points at gets no picture (\(left ?? []))")
+    }
+
+    /// A peer's link in place of `Easels`, an easel's picture folder or the picture: a bundle write puts nothing outside
+    /// the bundle, and replaces a linked picture rather than writing through it.
+    @MainActor
+    private static func bundleDirectoryWritesThroughNoLinkAtAnyLevel() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cra-bundle-links-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let id = UUID().uuidString
+        for (level, name) in [(1, "Easels"), (2, "the picture folder"), (3, "the picture")] {
+            let root = dir.appendingPathComponent("\(level)", isDirectory: true)
+            let outside = root.appendingPathComponent("outside", isDirectory: true), keep = outside.appendingPathComponent("keep.txt")
+            try? FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+            try? Data("keep".utf8).write(to: keep)
+            let folder = root.appendingPathComponent("sync/\(SettingsSync.folderName)", isDirectory: true)
+            let path = "\(SettingsSync.easelsName)/\(id)/p.png"
+            let parts = [folder] + (1...3).map { folder.appendingPathComponent(path.split(separator: "/").prefix($0).joined(separator: "/")) }
+            try? FileManager.default.createDirectory(at: parts[level].deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? FileManager.default.createSymbolicLink(at: parts[level], withDestinationURL: level == 3 ? keep : outside)
+            try? BundleDirectory.write(Data("a picture".utf8), to: path, in: folder)
+            let left = (try? FileManager.default.contentsOfDirectory(atPath: outside.path))?.sorted()
+            let kept = (try? Data(contentsOf: keep)) == Data("keep".utf8)
+            let replaced = level < 3 || (try? Data(contentsOf: parts[3])) == Data("a picture".utf8)
+            expect(left == ["keep.txt"] && kept && replaced, "a link in place of \(name) takes no write out of the bundle (\(left ?? []))")
+        }
+    }
+
+    /// A picture Export… couldn't write left its easel out of the export, and Export… said it had exported.
+    @MainActor
+    private static func exportNamesAPictureItCouldNotWrite() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cra-export-unwritable-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let easels = dir.appendingPathComponent("Easels", isDirectory: true), exported = dir.appendingPathComponent("export", isDirectory: true)
+        let (easel, pictures) = pictured("Its picture can't be exported")
+        saveEasel(easel, pictures: pictures, in: easels)
+        // A file where the easel's picture folder goes: the picture can't be written.
+        let inTheWay = exported.appendingPathComponent("\(SettingsSync.folderName)/\(SettingsSync.easelsName)/\(easel.id.uuidString)")
+        try? FileManager.default.createDirectory(at: inTheWay.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? Data("in the way".utf8).write(to: inTheWay)
+        let clock = ManualScheduler()
+        let sync = SettingsSyncService(store: SidebarStore(clock: clock), clock: clock, device: "Studio", deviceID: "studio", easels: easels)
+        sync.runPictures = picturesInPlace
+        let said = answer { sync.export(to: exported, done: $0) }
+        expect(said??.contains(pictures.keys.first!) == true, "Export… names the picture it couldn't write (\(String(describing: said)))")
+    }
+
+    /// A picture sync couldn't write into the bundle stayed out of every later bundle, with no error, until a relaunch.
+    @MainActor
+    private static func syncSendsAPictureOnceTheBundleTakesItAgain() {
+        let macs = EaselMacs()
+        defer { macs.done() }
+        let (easel, pictures) = pictured("Sent once the way is clear")
+        let inTheWay = macs.bundle.appendingPathComponent("\(SettingsSync.easelsName)/\(easel.id.uuidString)")
+        try? FileManager.default.createDirectory(at: inTheWay.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? Data("in the way".utf8).write(to: inTheWay)
+        saveEasel(easel, pictures: pictures, in: macs.easelsA)
+        macs.clockA.advance(by: 10); macs.syncA.poll()
+        let said = macs.syncA.error
+        try? FileManager.default.removeItem(at: inTheWay)
+        macs.clockA.advance(by: 30)
+        let sent = macs.manifest?.easels?["\(SettingsSync.easelsName)/\(easel.id.uuidString)/\(pictures.keys.first!)"] != nil
+        expect(said != nil && sent, "sync says it couldn't write the picture, and sends it at the next look (\(said ?? "no error"), sent: \(sent))")
+    }
+
+    /// Whether sync, set up by `setUp` with the folder `<dir>/Sync` whose `Cra` links to `target`, writes its bundle into `target`.
+    @MainActor
+    private static func syncWritesIntoTheLinkedFolder(_ target: String, setUp: (SettingsSyncService, _ picked: URL) -> Void) -> Bool {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cra-sync-linked-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let real = dir.appendingPathComponent(target, isDirectory: true), picked = dir.appendingPathComponent("Sync", isDirectory: true)
+        try? FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: picked, withIntermediateDirectories: true)
+        try? FileManager.default.createSymbolicLink(at: picked.appendingPathComponent(SettingsSync.folderName), withDestinationURL: real)
+        let clock = ManualScheduler()
+        let sync = SettingsSyncService(store: SidebarStore(clock: clock), clock: clock, device: "Studio", deviceID: "studio",
+                                       easels: dir.appendingPathComponent("Easels", isDirectory: true))
+        sync.runPictures = picturesInPlace
+        defer { sync.disable() }
+        setUp(sync, picked)
+        return FileManager.default.fileExists(atPath: real.appendingPathComponent(SettingsSync.manifestName).path)
+    }
+
+    /// The user picked a folder whose `Cra` links to a folder named otherwise, or picked that link itself: every bundle
+    /// write failed, or went to a new `Cra` inside the target.
+    @MainActor
+    private static func syncWritesThroughACraLinkTheUserMade() {
+        let throughFolder = syncWritesIntoTheLinkedFolder("Dropbox/Settings") { sync, picked in _ = sync.enable(folder: picked) }
+        let throughLink = syncWritesIntoTheLinkedFolder("Dropbox/Settings") { sync, picked in
+            _ = sync.enable(folder: picked.appendingPathComponent(SettingsSync.folderName))
+        }
+        expect(throughFolder && throughLink, "sync writes into the folder the Cra link points at (picked its folder: \(throughFolder), the link: \(throughLink))")
+    }
+
+    /// Sync set up on v0.1.58 with a folder whose `Cra` is a link: after the update, every bundle write failed.
+    @MainActor
+    private static func syncWritesThroughACraLinkSetUpOnAnOlderCra() {
+        let written = syncWritesIntoTheLinkedFolder("Dropbox/\(SettingsSync.folderName)") { sync, picked in
+            sync.disable()
+            // sync.json as v0.1.58 saved it: the picked folder, links unresolved.
+            let json = #"{"devices":[],"location":{"folder":{"_0":"\#(picked.path)"}}}"#
+            try? Data(json.utf8).write(to: AppPaths.file("sync.json"))
+            let clock = ManualScheduler()
+            let relaunched = SettingsSyncService(store: SidebarStore(clock: clock), clock: clock, device: "Studio", deviceID: "studio",
+                                                 easels: picked.deletingLastPathComponent().appendingPathComponent("Easels", isDirectory: true))
+            relaunched.runPictures = picturesInPlace
+            relaunched.poll()
+            relaunched.disable()
+        }
+        expect(written, "sync set up on an older Cra writes into the folder its Cra link points at")
+    }
+
+    /// Temp files a bundle write left at the bundle's root and in an easel's picture folder, when Cra stopped before
+    /// their rename, go at the next write.
+    @MainActor
+    private static func syncPrunesATempFileAWriteLeftBehind() {
+        let (easel, pictures) = pictured("A write stopped beside it")
+        let macs = EaselMacs([(easel, pictures)])
+        defer { macs.done() }
+        let left = [macs.bundle.appendingPathComponent("\(SettingsSync.easelsName)/\(easel.id.uuidString)/.\(pictures.keys.first!).\(UUID().uuidString).tmp"),
+                    macs.bundle.appendingPathComponent(".\(SettingsSync.manifestName).\(UUID().uuidString).tmp")]
+        for file in left { try? Data("half a file".utf8).write(to: file) }
+        _ = macs.a.createTab(url: "https://example.com/a-change-to-write")
+        macs.clockA.advance(by: 10); macs.syncA.poll()
+        let kept = left.filter { FileManager.default.fileExists(atPath: $0.path) }.map(\.lastPathComponent)
+        expect(kept.isEmpty, "the next write removes the temp files left behind (\(kept))")
+    }
+
+    /// Settings turns Export… and Import… off while one runs, and back on once it answers.
+    @MainActor
+    private static func settingsTurnsExportBackOnOnceItAnswers() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cra-export-answers-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let easels = dir.appendingPathComponent("Easels", isDirectory: true)
+        let (easel, pictures) = pictured("Exported while Settings waits")
+        saveEasel(easel, pictures: pictures, in: easels)
+        let clock = ManualScheduler()
+        let sync = SettingsSyncService(store: SidebarStore(clock: clock), clock: clock, device: "Studio", deviceID: "studio", easels: easels)
+        let held = HeldPictures()
+        held.hold(sync)
+        var said: String?? = nil
+        sync.export(to: dir.appendingPathComponent("export", isDirectory: true)) { said = .some($0) }
+        let waiting = sync.transferring && said == nil
+        held.runAll()
+        expect(waiting && !sync.transferring && said == .some(nil), "Export… stays off until it answers that it exported")
+    }
+
+    /// Import… hashed the bundle's pictures and copied the ones this Mac lacks on the main thread.
+    @MainActor
+    private static func importCopiesThePicturesItLacksOffTheMainThread() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cra-import-off-main-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let easelsA = dir.appendingPathComponent("a/Easels", isDirectory: true), easelsB = dir.appendingPathComponent("b/Easels", isDirectory: true)
+        let exported = dir.appendingPathComponent("export", isDirectory: true)
+        let (easel, pictures) = pictured("Imported off the main thread")
+        saveEasel(easel, pictures: pictures, in: easelsA)
+        let clock = ManualScheduler()
+        let syncA = SettingsSyncService(store: SidebarStore(clock: clock), clock: clock, device: "Studio", deviceID: "studio", easels: easelsA)
+        syncA.runPictures = picturesInPlace
+        syncA.export(to: exported) { _ in }
+        let syncB = SettingsSyncService(store: SidebarStore(clock: clock), clock: clock, device: "MacBook", deviceID: "macbook", easels: easelsB)
+        let held = HeldPictures()
+        held.hold(syncB)
+        syncB.importBundle(from: exported) { _ in }
+        expect(held.tasks.count == 1, "Import… hands its picture reads to a task (\(held.tasks.count) tasks)")
+    }
+
+    /// How many files the second Mac's picture task reads when `swap` replaces the folder's picture while the task waits.
+    @MainActor
+    private static func readsAfterSwappingThePicture(_ swap: (_ picture: URL, _ bytes: Data, _ dir: URL) -> Void) -> Int {
+        let macs = EaselMacs()
+        defer { macs.done() }
+        let (easel, pictures) = pictured("Swapped while its task waits")
+        let (name, bytes) = pictures.first!
+        saveEasel(easel, pictures: pictures, in: macs.easelsA)
+        macs.clockA.advance(by: 10); macs.syncA.poll()
+        let held = HeldPictures()
+        held.hold(macs.syncB)
+        macs.clockB.advance(by: 10); macs.syncB.poll()
+        let reads = macs.syncB.easelReads
+        let inFolder = macs.bundle.appendingPathComponent("\(SettingsSync.easelsName)/\(easel.id.uuidString)/\(name)")
+        try? FileManager.default.removeItem(at: inFolder)
+        swap(inFolder, bytes, macs.dir)
+        held.runAll()
+        return macs.syncB.easelReads - reads
+    }
+
+    /// A peer swapped a bundle picture for a link to a file elsewhere while the picture task waited: the task read through it.
+    @MainActor
+    private static func syncReadsNoPictureThroughALinkSwappedInWhileTheTaskWaits() {
+        let reads = readsAfterSwappingThePicture { picture, bytes, dir in
+            let elsewhere = dir.appendingPathComponent("elsewhere.png")
+            try? bytes.write(to: elsewhere)
+            try? FileManager.default.createSymbolicLink(at: picture, withDestinationURL: elsewhere)
+        }
+        expect(reads == 0, "the task reads nothing through the link (\(reads) reads)")
+    }
+
+    /// A FIFO in place of a bundle picture is never read: the read would wait for a writer for ever.
+    @MainActor
+    private static func syncReadsNoFIFOSwappedInWhileTheTaskWaits() {
+        let reads = readsAfterSwappingThePicture { picture, _, _ in _ = mkfifo(picture.path, 0o644) }
+        expect(reads == 0, "the task leaves the FIFO alone (\(reads) reads)")
+    }
+
+    /// A peer's FIFO named as an easel file in the bundle: opening it on the main thread waited for a writer for ever.
+    /// The test holds it open for writing, so a read tried returns and is counted rather than hanging the suite.
+    @MainActor
+    private static func syncReadsNoFIFONamedAsAnEaselFile() {
+        let easel = Easel(title: "Its file turned into a FIFO")
+        let macs = EaselMacs([(easel, [:])])
+        defer { macs.done() }
+        let file = macs.bundle.appendingPathComponent("\(SettingsSync.easelsName)/\(easel.id.uuidString).json")
+        try? FileManager.default.removeItem(at: file)
+        _ = mkfifo(file.path, 0o644)
+        let writer = open(file.path, O_RDWR)
+        defer { close(writer) }
+        let reads = macs.syncB.easelReads
+        macs.clockB.advance(by: 30)
+        expect(macs.syncB.easelReads == reads, "the look leaves the FIFO alone (\(macs.syncB.easelReads - reads) reads)")
+    }
+
+    /// A peer swapped an easel file for a FIFO after its check: the file coordinator opened it before the read and waited
+    /// for a writer for ever, on the main thread. A read that waits stops the suite here.
+    @MainActor
+    private static func bundleReadWaitsOnNoFIFOSwappedInAfterItsCheck() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cra-bundle-fifo-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = "\(SettingsSync.easelsName)/\(UUID().uuidString).json", file = dir.appendingPathComponent(path)
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? Data("an easel".utf8).write(to: file)
+        let read = SettingsSyncService.coordinatedRead(path, in: dir) {
+            try? FileManager.default.removeItem(at: file)
+            _ = mkfifo(file.path, 0o644)
+        }
+        expect(read == nil, "the read takes nothing from the FIFO")
+    }
+
+    /// A peer swapped an easel's picture folder in the bundle for a link after the read's check: the read took a file
+    /// from outside the bundle.
+    @MainActor
+    private static func bundleReadFollowsNoLinkSwappedInAfterItsCheck() {
+        let macs = EaselMacs()
+        defer { macs.done() }
+        let outside = outsideFolder(in: macs)
+        try? Data("outside".utf8).write(to: outside.appendingPathComponent("p.png"))
+        let id = UUID().uuidString
+        let pictureFolder = macs.bundle.appendingPathComponent("\(SettingsSync.easelsName)/\(id)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: pictureFolder, withIntermediateDirectories: true)
+        try? Data("a picture".utf8).write(to: pictureFolder.appendingPathComponent("p.png"))
+        let read = SettingsSyncService.coordinatedRead("\(SettingsSync.easelsName)/\(id)/p.png", in: macs.bundle) {
+            try? FileManager.default.removeItem(at: pictureFolder)
+            try? FileManager.default.createSymbolicLink(at: pictureFolder, withDestinationURL: outside)
+        }
+        expect(read == nil, "the read takes nothing through the link (\(read.map { String(decoding: $0, as: UTF8.self) } ?? "nothing"))")
+    }
+
+    /// An easel made while Export… copied a picture went into the exported sidebar without its file: Import of that
+    /// export opened its row as a blank easel (Greptile, PR #894).
+    @MainActor
+    private static func exportWritesTheSidebarOfTheEaselsItListed() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cra-export-snapshot-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let easels = dir.appendingPathComponent("Easels", isDirectory: true), exported = dir.appendingPathComponent("export", isDirectory: true)
+        let (easel, pictures) = pictured("Exported while another is made")
+        saveEasel(easel, pictures: pictures, in: easels)
+        let clock = ManualScheduler()
+        let store = SidebarStore(clock: clock)
+        let sync = SettingsSyncService(store: store, clock: clock, device: "Studio", deviceID: "studio", easels: easels)
+        let held = HeldPictures()
+        held.hold(sync)
+        var said: String?? = nil
+        sync.export(to: exported) { said = .some($0) }
+        let made = Easel(title: "Made while Export… copies")
+        saveEasel(made, in: easels)
+        _ = store.createTab(url: made.url)
+        held.runAll()
+        let folder = exported.appendingPathComponent(SettingsSync.folderName, isDirectory: true)
+        let sidebar = (try? Data(contentsOf: folder.appendingPathComponent(SettingsSync.sidebarName))).map { String(decoding: $0, as: UTF8.self) }
+        let inSidebar = sidebar?.contains(made.id.uuidString) == true
+        let file = FileManager.default.fileExists(atPath: folder.appendingPathComponent("\(SettingsSync.easelsName)/\(made.id.uuidString).json").path)
+        expect(said == .some(nil) && inSidebar == file, "the export holds the new easel's row with its file, or neither (row: \(inSidebar), file: \(file))")
+    }
+
+    /// Use That Sidebar hashed a picture that changed since the question on the main thread.
+    @MainActor
+    private static func useThatSidebarHashesAPictureOffTheMainThread() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cra-use-remote-off-main-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let easelsA = dir.appendingPathComponent("a/Easels", isDirectory: true), easelsB = dir.appendingPathComponent("b/Easels", isDirectory: true)
+        let root = dir.appendingPathComponent("sync", isDirectory: true)
+        let clockA = ManualScheduler(), clockB = ManualScheduler(now: clockA.now)
+        let (easel, pictures) = pictured("Hashed again after the question")
+        saveEasel(easel, pictures: pictures, in: easelsA)
+        let syncA = SettingsSyncService(store: SidebarStore(clock: clockA), clock: clockA, device: "Studio", deviceID: "studio", easels: easelsA)
+        let syncB = SettingsSyncService(store: SidebarStore(clock: clockB), clock: clockB, device: "MacBook", deviceID: "macbook", easels: easelsB)
+        syncA.runPictures = picturesInPlace
+        let held = HeldPictures()
+        held.hold(syncB)
+        defer { syncA.disable(); syncB.disable() }
+        expect(syncA.enable(folder: root) == .synced, "the first Mac syncs through a folder")
+        _ = syncB.enable(folder: root)
+        held.runAll()
+        expect(syncB.pendingChoice != nil, "the second Mac is asked once its look hashed the picture")
+        // The picture's date moves after the question: its hash is unknown again.
+        let inFolder = root.appendingPathComponent("\(SettingsSync.folderName)/\(SettingsSync.easelsName)/\(easel.id.uuidString)/\(pictures.keys.first!)")
+        try? FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000)], ofItemAtPath: inFolder.path)
+        let reads = syncB.easelReads
+        syncB.useRemote()
+        expect(syncB.easelReads == reads && held.tasks.count == 1,
+               "Use That Sidebar hands the picture to a task (\(syncB.easelReads - reads) reads, \(held.tasks.count) tasks)")
+    }
+
+    /// A picture Import copied went from this Mac before the import applied, and Settings said only "The file doesn't exist."
+    @MainActor
+    private static func importNamesAPictureGoneBeforeItApplies() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cra-import-gone-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let easelsA = dir.appendingPathComponent("a/Easels", isDirectory: true), easelsB = dir.appendingPathComponent("b/Easels", isDirectory: true)
+        let exported = dir.appendingPathComponent("export", isDirectory: true)
+        let (easel, pictures) = pictured("Its picture goes during the import")
+        let name = pictures.keys.first!
+        saveEasel(easel, pictures: pictures, in: easelsA)
+        let clock = ManualScheduler()
+        let syncA = SettingsSyncService(store: SidebarStore(clock: clock), clock: clock, device: "Studio", deviceID: "studio", easels: easelsA)
+        syncA.runPictures = picturesInPlace
+        _ = answer { syncA.export(to: exported, done: $0) }
+        let syncB = SettingsSyncService(store: SidebarStore(clock: clock), clock: clock, device: "MacBook", deviceID: "macbook", easels: easelsB)
+        // Each task's copy is gone again by the time its answer reaches the main thread.
+        syncB.runPictures = { work, done in
+            let result = work.run()
+            try? FileManager.default.removeItem(at: easelsB.appendingPathComponent("\(easel.id.uuidString)/\(name)"))
+            done(result)
+        }
+        let said = answer { syncB.importBundle(from: exported, done: $0) }
+        expect(said??.contains(name) == true, "Import… names the picture that went (\(String(describing: said)))")
+    }
+
+    /// A test that reads a saved file next (a relaunch) flushes the save instead of sleeping past its delay.
+    @MainActor
+    private static func flushWritesASaveThatWaitsOutItsDelay() {
+        let file = JSONStore<[String]>("flush-\(UUID().uuidString).json")
+        defer { for url in [file.url, file.url.appendingPathExtension("bak")] { try? FileManager.default.removeItem(at: url) } }
+        file.save(["waiting"])
+        file.flush()
+        expect((try? Data(contentsOf: file.url)).flatMap { try? JSONDecoder().decode([String].self, from: $0) } == ["waiting"],
+               "a flushed save is on disk when flush returns")
+    }
+
+    /// An easel folder, unlisted since (a later date, as after a relaunch) and no longer listable.
+    private static func makeEaselFolderUnlistable(_ folder: URL) {
+        let fm = FileManager.default
+        try? fm.setAttributes([.modificationDate: Date(timeIntervalSinceReferenceDate: 0)], ofItemAtPath: folder.path)
+        try? fm.setAttributes([.posixPermissions: 0o311], ofItemAtPath: folder.path)
+    }
+
+    /// The easel folder couldn't be listed after a relaunch, and the bundle went up with no easels: the other
+    /// Mac deleted every one.
+    @MainActor
+    private static func syncNeverSendsAnEaselFolderItCannotListAsEmpty() {
+        let (easel, pictures) = pictured("In a folder this Mac can't list")
+        let macs = EaselMacs([(easel, pictures)])
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: macs.easelsA.path)
+            macs.done()
+        }
+        makeEaselFolderUnlistable(macs.easelsA)
+        _ = macs.a.createTab(url: "https://example.com/a-change-to-write")
+        macs.syncAToB()
+        expect(loadEasel(easel.id, in: macs.easelsB) == easel, "the other Mac keeps the easel")
+    }
+
+    @MainActor
+    private static func syncSaysWhenItCannotListTheEaselFolder() {
+        let macs = EaselMacs([pictured("In a folder this Mac can't list")])
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: macs.easelsA.path)
+            macs.done()
+        }
+        makeEaselFolderUnlistable(macs.easelsA)
+        _ = macs.a.createTab(url: "https://example.com/a-change-to-write")
+        macs.clockA.advance(by: 10); macs.syncA.poll()
+        expect(macs.syncA.error?.contains(SettingsSync.easelsName) == true, "Settings says this Mac can't read its Easels folder")
+    }
+
+    /// A bundle applied while this Mac's easel folder couldn't be listed skipped the other Mac's edits, and was
+    /// remembered: the next write sent the old copies back as the newer ones.
+    @MainActor
+    private static func syncTakesNoBundleWhileItCannotListTheEaselFolder() {
+        let (easel, pictures) = pictured("Edited while the other folder can't be listed")
+        let macs = EaselMacs([(easel, pictures)])
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: macs.easelsB.path)
+            macs.done()
+        }
+        var renamed = easel
+        renamed.title = "Renamed on the first Mac"
+        saveEasel(renamed, in: macs.easelsA)
+        makeEaselFolderUnlistable(macs.easelsB)
+        macs.syncAToB()
+        try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: macs.easelsB.path)
+        macs.clockB.advance(by: 30)
+        expect(loadEasel(easel.id, in: macs.easelsB)?.title == renamed.title, "once the folder lists again, the second Mac takes the edit")
+    }
+
+    /// A picture this Mac hashed that turns unreadable at the same size and date (its permissions changed) started
+    /// picture tasks without end, and no look ran meanwhile.
+    @MainActor
+    private static func syncStartsNoPictureTaskAgainForAPictureItCannotRead() {
+        let (easel, pictures) = pictured("Unreadable at the same size and date")
+        let macs = EaselMacs([(easel, pictures)])
+        let name = pictures.keys.first!
+        let picture = macs.easelsA.appendingPathComponent("\(easel.id.uuidString)/\(name)")
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: picture.path)
+            macs.done()
+        }
+        try? FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: picture.path)
+        try? FileManager.default.removeItem(at: macs.bundle.appendingPathComponent("\(SettingsSync.easelsName)/\(easel.id.uuidString)/\(name)"))
+        let held = HeldPictures()
+        held.hold(macs.syncA)
+        // The writing Mac finds the picture gone from its bundle and writes it again after a minute.
+        _ = macs.a.createTab(url: "https://example.com/a-change-to-write")
+        for _ in 0..<4 { macs.clockA.advance(by: 30) }
+        held.runAll()
+        expect(held.tasks.isEmpty, "the task that couldn't read the picture is not handed over again (\(held.tasks.count) waiting)")
+    }
+
+    /// No easel made yet, so no folder: that is no easels, and the bundle still goes up.
+    @MainActor
+    private static func syncWritesWithNoEaselFolder() {
+        let macs = EaselMacs()
+        defer { macs.done() }
+        try? FileManager.default.removeItem(at: macs.easelsA)
+        let tab = macs.a.createTab(url: "https://example.com/written-without-an-easel-folder")
+        macs.syncAToB()
+        expect(macs.b.document.items.contains { $0.id == tab.id }, "the other Mac takes the bundle")
+    }
+
+    /// The other Mac deleted an easel open here, and a later easel failed to save: the try that followed
+    /// found the easel already gone and never closed its windows.
+    @MainActor
+    private static func syncClosesAnOpenEaselDeletedThereAfterAFailedTry() {
+        let open = Easel(id: UUID(uuidString: "00000000-0000-4000-8000-000000000001")!, title: "Open here, deleted there")
+        let macs = EaselMacs([(open, [:])])
+        defer { macs.done() }
+        var canvas: Easel? = open
+        macs.syncB.changeOpenEasel = { id, change in
+            guard id == open.id, let here = canvas else { return false }
+            canvas = change(here)
+            if canvas == nil { EaselFolder.remove(id, in: macs.easelsB) }
+            return true
+        }
+        var removed: Set<UUID> = []
+        macs.syncB.easelsChanged = { removed.formUnion($0) }
+        // An easel sorted after it that the second Mac can't save: a folder has its file's name.
+        let blocked = Easel(id: UUID(uuidString: "FFFFFFFF-FFFF-4FFF-8FFF-FFFFFFFFFFFF")!, title: "Can't be saved")
+        try? FileManager.default.createDirectory(at: macs.easelsB.appendingPathComponent(blocked.id.uuidString + ".json/taken"),
+                                                 withIntermediateDirectories: true)
+        EaselFolder.remove(open.id, in: macs.easelsA)
+        saveEasel(blocked, in: macs.easelsA)
+        macs.syncAToB()
+        EaselFolder.remove(blocked.id, in: macs.easelsB)
+        macs.clockB.advance(by: 10); macs.syncB.poll()
+        expect(removed.contains(open.id), "the try after the failed one still closes the deleted easel's windows")
+    }
+
+    /// The first Mac lacked a picture, then got it back without its easel changing: the second never copied it.
+    @MainActor
+    private static func syncCopiesAPictureTheOtherMacGotBack() {
+        let (easel, pictures) = pictured("Its picture back")
+        let macs = EaselMacs([(easel, [:])])
+        defer { macs.done() }
+        let (name, bytes) = pictures.first!
+        try? bytes.write(to: macs.easelsA.appendingPathComponent("\(easel.id.uuidString)/\(name)"))
+        // The same easel saved again, as its canvas does.
+        saveEasel(easel, in: macs.easelsA)
+        macs.syncAToB()
+        expect((try? Data(contentsOf: macs.easelsB.appendingPathComponent("\(easel.id.uuidString)/\(name)"))) == bytes,
+               "the second Mac copies the picture the first one got back")
+    }
+
+    /// A damaged copy of a picture in the sync folder was kept by every later write, so no Mac could take the bundle.
+    @MainActor
+    private static func syncRewritesADamagedPictureInTheFolder() {
+        let (easel, pictures) = pictured("Its picture damaged in the folder")
+        let macs = EaselMacs([(easel, pictures)])
+        defer { macs.done() }
+        let (name, bytes) = pictures.first!
+        let inFolder = macs.bundle.appendingPathComponent("\(SettingsSync.easelsName)/\(easel.id.uuidString)/\(name)")
+        try? Data("half a pic".utf8).write(to: inFolder)
+        // The writing Mac finds its bundle damaged and writes it again after a minute.
+        _ = macs.a.createTab(url: "https://example.com/a-change-to-write")
+        for _ in 0..<4 { macs.clockA.advance(by: 30) }
+        expect((try? Data(contentsOf: inFolder)) == bytes, "the write puts the picture's own bytes back")
+    }
+
+    /// Sync carried an easel's sidebar row but not the easel: on the other Mac it opened empty.
+    @MainActor
+    private static func syncCarriesAnEaselAndItsPicture() {
+        let (easel, pictures) = pictured("Moodboard")
+        var lacking = Easel(title: "Names a picture this Mac lacks")
+        lacking.items = [Easel.Item(kind: .image(file: "gone.png"), frame: .init(x: 0, y: 0, width: 10, height: 10))]
+        let macs = EaselMacs([(easel, pictures), (lacking, [:])])
+        defer { macs.done() }
+        let (name, bytes) = pictures.first!
+        expect(loadEasel(easel.id, in: macs.easelsB) == easel, "an easel made on the first Mac is on the second")
+        expect((try? Data(contentsOf: macs.easelsB.appendingPathComponent(easel.id.uuidString).appendingPathComponent(name))) == bytes,
+               "with the picture its card shows")
+        expect(Set(macs.manifest.map { Array($0.files.keys) } ?? []) == Set(SettingsSync.fileNames), "the manifest's files stay the three an older Cra reads")
+        expect(macs.manifest?.easels?["Easels/\(lacking.id.uuidString)/gone.png"] == nil && loadEasel(lacking.id, in: macs.easelsB) == lacking,
+               "a picture the writing Mac lacks is left out of the manifest, and its easel arrives without waiting for it")
+    }
+
+    @MainActor
+    private static func syncMergesEaselEditsFromBothMacs() {
+        let (easel, pictures) = pictured("Plans")
+        let macs = EaselMacs([(easel, pictures)])
+        defer { macs.done() }
+        // The first Mac renames it and writes; the second adds a card before its next look.
+        var onA = easel
+        onA.title = "Plans, renamed"
+        saveEasel(onA, in: macs.easelsA)
+        macs.clockA.advance(by: 10); macs.syncA.poll()
+        var onB = easel
+        onB.items.append(Easel.Item(kind: .rectangle, frame: .init(x: 400, y: 400, width: 50, height: 50)))
+        saveEasel(onB, in: macs.easelsB)
+        macs.clockB.advance(by: 10); macs.syncB.poll()
+        let merged = loadEasel(easel.id, in: macs.easelsB)
+        expect(merged?.title == "Plans, renamed" && merged?.items.map(\.id) == onB.items.map(\.id),
+               "the second Mac takes the first's title and keeps its own card")
+        macs.clockA.advance(by: 10); macs.syncA.poll()
+        expect(merged != nil && loadEasel(easel.id, in: macs.easelsA) == merged, "and the first Mac takes the merge")
+    }
+
+    @MainActor
+    private static func syncDeletesAnEaselDeletedOnTheOtherMac() {
+        let (easel, pictures) = pictured("Doomed")
+        let macs = EaselMacs([(easel, pictures)])
+        defer { macs.done() }
+        var removed: Set<UUID> = []
+        macs.syncB.easelsChanged = { removed = $0 }
+        EaselFolder.remove(easel.id, in: macs.easelsA)
+        macs.syncAToB()
+        let fm = FileManager.default
+        expect(!fm.fileExists(atPath: macs.easelsB.appendingPathComponent(easel.id.uuidString + ".json").path)
+               && !fm.fileExists(atPath: macs.easelsB.appendingPathComponent(easel.id.uuidString).path),
+               "an easel deleted in Library on the first Mac is gone from the second, pictures and all")
+        expect(removed == [easel.id], "and the app hears which easel went, to close its tabs")
+    }
+
+    @MainActor
+    private static func syncPrunesADeletedEaselFromTheBundle() {
+        let (easel, pictures) = pictured("Pruned")
+        let macs = EaselMacs([(easel, pictures)])
+        defer { macs.done() }
+        EaselFolder.remove(easel.id, in: macs.easelsA)
+        macs.clockA.advance(by: 10); macs.syncA.poll()
+        let easels = macs.bundle.appendingPathComponent(SettingsSync.easelsName)
+        expect(!FileManager.default.fileExists(atPath: easels.appendingPathComponent(easel.id.uuidString + ".json").path)
+               && !FileManager.default.fileExists(atPath: easels.appendingPathComponent(easel.id.uuidString).path),
+               "the next bundle leaves a deleted easel's file and pictures out of the sync folder")
+    }
+
+    /// An older Cra writes a manifest without `easels`: its easels are unknown, not deleted.
+    @MainActor
+    private static func syncLeavesEaselsAloneForAnOlderCrasBundle() {
+        let (easel, pictures) = pictured("Kept")
+        let macs = EaselMacs([(easel, pictures)])
+        defer { macs.done() }
+        let file = macs.easelsB.appendingPathComponent(easel.id.uuidString + ".json")
+        let before = try? Data(contentsOf: file)
+        guard var old = macs.manifest else { return expect(false, "the first Mac wrote a manifest") }
+        old.easels = nil
+        old.device = "Old"; old.deviceID = "old"; old.id = UUID()
+        old.writtenAt = macs.clockB.now.addingTimeInterval(5)
+        macs.write(old)
+        macs.clockB.advance(by: 10); macs.syncB.poll()
+        expect(macs.syncB.otherDevices.contains("Old"), "the older Cra's bundle is applied")
+        expect(before != nil && (try? Data(contentsOf: file)) == before, "and leaves this Mac's easels as they were")
+        expect(macs.manifest?.easels?["Easels/\(easel.id.uuidString).json"] != nil, "this Mac's next bundle puts its easels back")
+    }
+
+    /// A bundle applies whole: a sidebar row `easel://<id>` never arrives before its easel.
+    @MainActor
+    private static func syncHoldsABundleWhileAnEaselArrives() {
+        let macs = EaselMacs()
+        defer { macs.done() }
+        let (easel, pictures) = pictured("Arriving")
+        saveEasel(easel, pictures: pictures, in: macs.easelsA)
+        let tab = macs.a.createTab(url: easel.url, title: easel.title)
+        let picture = pictures.keys.first!
+        macs.syncB.downloadStatus = { $0.lastPathComponent == picture ? .notDownloaded : nil }
+        macs.syncAToB()
+        expect(!macs.b.document.items.contains { $0.id == tab.id } && loadEasel(easel.id, in: macs.easelsB) == nil,
+               "while a picture is still downloading, neither the easel nor the sidebar is applied")
+        macs.syncB.downloadStatus = { _ in nil }
+        macs.clockB.advance(by: 10); macs.syncB.poll()
+        expect(macs.b.document.items.contains { $0.id == tab.id } && loadEasel(easel.id, in: macs.easelsB) == easel,
+               "once it has arrived, both are")
+    }
+
+    /// Import… adds and overwrites easels, and removes none: the export may come from a Mac that never had them.
+    @MainActor
+    private static func importNeverDeletesAnEasel() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cra-import-easels-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let easelsA = dir.appendingPathComponent("a/Easels", isDirectory: true), easelsB = dir.appendingPathComponent("b/Easels", isDirectory: true)
+        let exported = dir.appendingPathComponent("export", isDirectory: true)
+        let clock = ManualScheduler()
+        let (easel, pictures) = pictured("Exported")
+        saveEasel(easel, pictures: pictures, in: easelsA)
+        let syncA = SettingsSyncService(store: SidebarStore(clock: clock), clock: clock, device: "Studio", deviceID: "studio", easels: easelsA)
+        syncA.runPictures = picturesInPlace
+        expect(answer { syncA.export(to: exported, done: $0) } == .some(nil), "the first Mac exports")
+        let onlyHere = Easel(title: "Only on this Mac")
+        saveEasel(onlyHere, in: easelsB)
+        var older = easel
+        older.title = "An older copy"
+        saveEasel(older, in: easelsB)
+        let syncB = SettingsSyncService(store: SidebarStore(clock: clock), clock: clock, device: "MacBook", deviceID: "macbook", easels: easelsB)
+        syncB.runPictures = picturesInPlace
+        expect(answer { syncB.importBundle(from: exported, done: $0) } == .some(nil), "the second Mac imports it")
+        expect(loadEasel(easel.id, in: easelsB) == easel, "Import… takes the exported easel over this Mac's copy")
+        expect(loadEasel(onlyHere.id, in: easelsB) == onlyHere, "and keeps an easel the export lacks")
+        let bak = (try? Data(contentsOf: easelsB.appendingPathComponent(easel.id.uuidString + ".json.bak")))
+            .flatMap { try? JSONDecoder().decode(Easel.self, from: $0) }
+        expect(bak == older, "and keeps the copy it replaced as .bak, as a save does")
+    }
+
+    /// The Mac that updated Cra second took the first Mac's bundle on a Cra without easel sync. Its first look
+    /// wrote a bundle without them, and the first Mac read that as every easel deleted.
+    @MainActor
+    private static func syncKeepsTheEaselsOfTheMacThatUpdatedFirst() {
+        let (easel, pictures) = pictured("Made on the Mac updated first")
+        let macs = EaselMacs([(easel, pictures)], olderSecond: true)
+        defer { macs.done() }
+        macs.clockB.advance(by: 10); macs.syncB.poll()
+        macs.clockA.advance(by: 20); macs.syncA.poll()
+        expect(loadEasel(easel.id, in: macs.easelsA) == easel, "the first Mac keeps its easel when the second updates")
+    }
+
+    /// An older Cra that opens a synced `easel://` row saves a blank easel under its id. After the update,
+    /// the other Mac's real easel replaces it, never the other way round.
+    @MainActor
+    private static func syncTakesTheRealEaselOverABlankCopy() {
+        let (easel, pictures) = pictured("The real one")
+        let macs = EaselMacs([(easel, pictures)], olderSecond: true)
+        defer { macs.done() }
+        saveEasel(Easel(id: easel.id), in: macs.easelsB)
+        macs.clockB.advance(by: 10); macs.syncB.poll()
+        macs.syncAToB()
+        expect(loadEasel(easel.id, in: macs.easelsB) == easel, "the second Mac's blank copy gives way to the real easel")
+    }
+
+    /// With no history to merge against (Import, Use That Sidebar, a bundle an older Cra wrote last), a blank
+    /// copy of an easel never replaces the real one here.
+    @MainActor
+    private static func importKeepsARealEaselOverABlankCopy() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cra-import-blank-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let easelsA = dir.appendingPathComponent("a/Easels", isDirectory: true), easelsB = dir.appendingPathComponent("b/Easels", isDirectory: true)
+        let exported = dir.appendingPathComponent("export", isDirectory: true)
+        let clock = ManualScheduler()
+        let (easel, pictures) = pictured("Real on this Mac")
+        saveEasel(Easel(id: easel.id), in: easelsA)
+        saveEasel(easel, pictures: pictures, in: easelsB)
+        let syncA = SettingsSyncService(store: SidebarStore(clock: clock), clock: clock, device: "Studio", deviceID: "studio", easels: easelsA)
+        syncA.runPictures = picturesInPlace
+        expect(answer { syncA.export(to: exported, done: $0) } == .some(nil), "the first Mac exports its blank copy")
+        let syncB = SettingsSyncService(store: SidebarStore(clock: clock), clock: clock, device: "MacBook", deviceID: "macbook", easels: easelsB)
+        syncB.runPictures = picturesInPlace
+        _ = answer { syncB.importBundle(from: exported, done: $0) }
+        expect(loadEasel(easel.id, in: easelsB) == easel, "Import… leaves the real easel in place of the blank copy")
+    }
+
+    /// A file the writer's own manifest names goes from the folder after it looked: it writes it again after a minute.
+    @MainActor
+    private static func syncPutsBackAnEaselFileGoneFromTheFolder() {
+        let (easel, pictures) = pictured("Gone from the folder")
+        let macs = EaselMacs([(easel, pictures)])
+        defer { macs.done() }
+        macs.clockA.advance(by: 1); macs.syncA.poll()
+        let file = macs.bundle.appendingPathComponent("\(SettingsSync.easelsName)/\(easel.id.uuidString).json")
+        try? FileManager.default.removeItem(at: file)
+        for _ in 0..<4 { macs.clockA.advance(by: 30) }
+        expect(FileManager.default.fileExists(atPath: file.path), "the writing Mac puts the easel's file back")
+    }
+
+    /// An easel file this Mac can't read at the moment (a save landing mid-read, or bytes it can't decode) is
+    /// not left out of the bundle: the other Mac would delete it.
+    @MainActor
+    private static func syncNeverSendsAnUnreadableEaselAsDeleted() {
+        let (easel, pictures) = pictured("Read mid-save")
+        let macs = EaselMacs([(easel, pictures)])
+        defer { macs.done() }
+        try? Data("{ half a save".utf8).write(to: macs.easelsA.appendingPathComponent(easel.id.uuidString + ".json"), options: .atomic)
+        _ = macs.a.createTab(url: "https://example.com/a-change-to-write")
+        macs.syncAToB()
+        expect(loadEasel(easel.id, in: macs.easelsB) == easel, "the other Mac keeps the easel")
+    }
+
+    /// The second Mac, still on an older Cra, took the first Mac's bundle and wrote one of its own while the first
+    /// slept, then updated. Its bundle names no parent it had easels for, so the first Mac deletes nothing.
+    @MainActor
+    private static func syncKeepsTheEaselsOfTheMacThatUpdatedFirstAfterTheOtherWroteOnAnOlderCra() {
+        let (easel, pictures) = pictured("Made on the Mac updated first")
+        let macs = EaselMacs([(easel, pictures)], olderSecond: true)
+        defer { macs.done() }
+        guard var older = macs.manifest, let first = older.id else { return expect(false, "the first Mac wrote a manifest") }
+        older.easels = nil
+        older.device = "MacBook"; older.deviceID = "macbook"; older.id = UUID(); older.parentIDs = [first]
+        older.writtenAt = older.writtenAt.addingTimeInterval(5)
+        macs.write(older)
+        macs.clockB.advance(by: 10); macs.syncB.poll()
+        macs.clockA.advance(by: 20); macs.syncA.poll()
+        expect(loadEasel(easel.id, in: macs.easelsA) == easel, "the first Mac keeps its easel")
+    }
+
+    /// An easel file this Mac can't decode at launch still goes up as the copy the folder has, which the
+    /// other Mac's base has too: it is never sent as deleted.
+    @MainActor
+    private static func syncNeverSendsAnUnreadableEaselAsDeletedAfterARelaunch() {
+        let (easel, pictures) = pictured("Undecodable after a relaunch")
+        let macs = EaselMacs([(easel, pictures)])
+        defer { macs.done() }
+        let relaunched = relaunchWithAnUnreadableEasel(easel, macs)
+        defer { relaunched.disable() }
+        macs.clockB.advance(by: 30); macs.syncB.poll()
+        expect(loadEasel(easel.id, in: macs.easelsB) == easel, "the other Mac keeps the easel")
+    }
+
+    /// No copy to send in its place: the Mac writes nothing and Settings names the file.
+    @MainActor
+    private static func syncHoldsItsBundleWhileAnUnreadableEaselHasNoCopyToSend() {
+        let (easel, pictures) = pictured("Undecodable, and gone from the folder")
+        let macs = EaselMacs([(easel, pictures)])
+        defer { macs.done() }
+        let relaunched = relaunchWithAnUnreadableEasel(easel, macs, keepFolderCopy: false)
+        defer { relaunched.disable() }
+        macs.clockA.advance(by: 90)
+        expect(relaunched.error?.contains(easel.id.uuidString + ".json") == true, "Settings names the easel file it can't read")
+        expect(macs.manifest?.deviceID == "studio" && macs.manifest?.easels?["Easels/\(easel.id.uuidString).json"] != nil,
+               "and the folder's bundle still names the easel")
+    }
+
+    // MARK: Links a peer plants in a shared sync folder
+
+    /// A folder outside the sync folder, with a file and a subfolder in it, that a peer's link points at.
+    private static func outsideFolder(in macs: EaselMacs) -> URL {
+        let outside = macs.dir.appendingPathComponent("outside", isDirectory: true)
+        try? FileManager.default.createDirectory(at: outside.appendingPathComponent("sub"), withIntermediateDirectories: true)
+        try? Data("keep".utf8).write(to: outside.appendingPathComponent("keep.txt"))
+        try? Data("x".utf8).write(to: outside.appendingPathComponent("sub/x.txt"))
+        return outside
+    }
+
+    /// A peer replaces the bundle's `Easels` with a link to a folder elsewhere: writes and prune never reach it.
+    @MainActor
+    private static func syncNeverFollowsALinkedEaselsFolder() {
+        let macs = EaselMacs([pictured("Synced")])
+        defer { macs.done() }
+        let outside = outsideFolder(in: macs)
+        let easels = macs.bundle.appendingPathComponent(SettingsSync.easelsName)
+        try? FileManager.default.removeItem(at: easels)
+        try? FileManager.default.createSymbolicLink(at: easels, withDestinationURL: outside)
+        // The folder now lacks what the manifest names: the writing Mac writes its bundle again after a minute.
+        _ = macs.a.createTab(url: "https://example.com/a-change-to-write")
+        macs.clockA.advance(by: 120)
+        let left = (try? FileManager.default.subpathsOfDirectory(atPath: outside.path))?.sorted()
+        expect(left == ["keep.txt", "sub", "sub/x.txt"], "the folder the link points at keeps its files and gets none (\(left ?? []))")
+    }
+
+    /// A peer replaces an easel's picture folder in the bundle with a link: no picture is written through it.
+    @MainActor
+    private static func syncWritesNoPictureThroughALinkedEaselFolder() {
+        let (easel, pictures) = pictured("Its pictures relinked")
+        let macs = EaselMacs([(easel, pictures)])
+        defer { macs.done() }
+        let outside = outsideFolder(in: macs)
+        let pictureFolder = macs.bundle.appendingPathComponent("\(SettingsSync.easelsName)/\(easel.id.uuidString)")
+        try? FileManager.default.removeItem(at: pictureFolder)
+        try? FileManager.default.createSymbolicLink(at: pictureFolder, withDestinationURL: outside)
+        // The folder now lacks what the manifest names: the writing Mac writes its bundle again after a minute.
+        _ = macs.a.createTab(url: "https://example.com/a-change-to-write")
+        macs.clockA.advance(by: 120)
+        let left = (try? FileManager.default.subpathsOfDirectory(atPath: outside.path))?.sorted()
+        expect(left == ["keep.txt", "sub", "sub/x.txt"], "the folder the link points at gets no picture and loses nothing (\(left ?? []))")
+    }
+
+    /// A peer's bundle names a picture that is a link to a file elsewhere on this Mac, with that file's hash:
+    /// it is never read through the link and copied in.
+    @MainActor
+    private static func syncNeverCopiesInALinkedPicture() {
+        let macs = EaselMacs()
+        defer { macs.done() }
+        let secret = macs.dir.appendingPathComponent("secret.txt")
+        let secretBytes = Data("a file of this Mac's".utf8)
+        try? secretBytes.write(to: secret)
+        let hash = { (data: Data) in SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+        let name = UUID().uuidString + ".png"
+        let planted = Easel(title: "Planted", items: [Easel.Item(kind: .image(file: name), frame: .init(x: 0, y: 0, width: 10, height: 10))])
+        let json = (try? JSONEncoder().encode(planted)) ?? Data()
+        let folder = macs.bundle.appendingPathComponent("\(SettingsSync.easelsName)/\(planted.id.uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? json.write(to: macs.bundle.appendingPathComponent("\(SettingsSync.easelsName)/\(planted.id.uuidString).json"))
+        try? FileManager.default.createSymbolicLink(at: folder.appendingPathComponent(name), withDestinationURL: secret)
+        guard var m = macs.manifest else { return expect(false, "the first Mac wrote a manifest") }
+        m.easels?["\(SettingsSync.easelsName)/\(planted.id.uuidString).json"] = hash(json)
+        m.easels?["\(SettingsSync.easelsName)/\(planted.id.uuidString)/\(name)"] = hash(secretBytes)
+        m.device = "Mini"; m.deviceID = "mini"; m.id = UUID()
+        m.writtenAt = macs.clockB.now.addingTimeInterval(5)
+        macs.write(m)
+        macs.clockB.advance(by: 10); macs.syncB.poll()
+        expect(!FileManager.default.fileExists(atPath: macs.easelsB.appendingPathComponent("\(planted.id.uuidString)/\(name)").path),
+               "the file the link points at is not copied into this Mac's easels")
+    }
+
+    /// Use That Sidebar that fails on an easel says so once: the question comes back only for a new bundle.
+    @MainActor
+    private static func useThatSidebarThatFailsAsksAgainOnlyForANewBundle() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cra-sync-choice-\(UUID().uuidString)", isDirectory: true)
+        let easelsA = dir.appendingPathComponent("a/Easels", isDirectory: true), easelsB = dir.appendingPathComponent("b/Easels", isDirectory: true)
+        let root = dir.appendingPathComponent("sync", isDirectory: true)
+        try? FileManager.default.createDirectory(at: easelsB, withIntermediateDirectories: true)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: easelsB.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: easelsB.path)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let clockA = ManualScheduler(), clockB = ManualScheduler(now: clockA.now)
+        let (easel, pictures) = pictured("Can't be saved on the second Mac")
+        saveEasel(easel, pictures: pictures, in: easelsA)
+        let a = SidebarStore(clock: clockA)
+        let syncA = SettingsSyncService(store: a, clock: clockA, device: "Studio", deviceID: "studio", easels: easelsA)
+        let syncB = SettingsSyncService(store: SidebarStore(clock: clockB), clock: clockB, device: "MacBook", deviceID: "macbook", easels: easelsB)
+        syncA.runPictures = picturesInPlace
+        syncB.runPictures = picturesInPlace
+        defer { syncA.disable(); syncB.disable() }
+        expect(syncA.enable(folder: root) == .synced, "the first Mac syncs through a folder")
+        guard case .bundleFound = syncB.enable(folder: root) else { return expect(false, "the second Mac is asked once") }
+        syncB.useRemote()
+        clockB.advance(by: 30)
+        expect(syncB.pendingChoice == nil && syncB.error != nil, "a failed Use That Sidebar shows its error and doesn't ask again")
+        clockA.advance(by: 10)
+        _ = a.createTab(url: "https://example.com/a-later-bundle")
+        syncA.poll()
+        clockB.advance(by: 30)
+        expect(syncB.pendingChoice != nil, "a later bundle from the other Mac asks again")
+    }
+
+    /// The first Mac relaunched with `easel`'s file undecodable, after a few writes so each Mac's history and
+    /// sync.json are on disk, and one look.
+    @MainActor
+    private static func relaunchWithAnUnreadableEasel(_ easel: Easel, _ macs: EaselMacs, keepFolderCopy: Bool = true) -> SettingsSyncService {
+        _ = macs.a.createTab(url: "https://example.com/one"); macs.syncAToB()
+        macs.syncB.flushSaves()
+        _ = macs.a.createTab(url: "https://example.com/two"); macs.clockA.advance(by: 10); macs.syncA.poll()
+        macs.syncA.flushSaves()
+        try? Data("{ not an easel".utf8).write(to: macs.easelsA.appendingPathComponent(easel.id.uuidString + ".json"), options: .atomic)
+        if !keepFolderCopy { try? FileManager.default.removeItem(at: macs.bundle.appendingPathComponent("Easels/\(easel.id.uuidString).json")) }
+        // Quit: the first Mac's service stops, and its sync.json and history stay as it saved them.
+        let saved = ["sync.json", "sync-history.json"].map { (AppPaths.file($0), try? Data(contentsOf: AppPaths.file($0))) }
+        macs.syncA.disable()
+        for (url, data) in saved { try? data?.write(to: url) }
+        let relaunched = SettingsSyncService(store: macs.a, clock: macs.clockA, device: "Studio", deviceID: "studio", easels: macs.easelsA)
+        relaunched.runPictures = picturesInPlace
+        relaunched.start()
+        _ = macs.a.createTab(url: "https://example.com/three")
+        macs.clockA.advance(by: 30)
+        return relaunched
+    }
+
+    /// An easel this Mac can't save leaves the bundle untaken, and Settings says why rather than showing sync as fine.
+    @MainActor
+    private static func syncSaysWhenAnEaselCannotBeSaved() {
+        let macs = EaselMacs()
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: macs.easelsB.path)
+            macs.done()
+        }
+        try? FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: macs.easelsB.path)
+        let (easel, pictures) = pictured("Can't be saved")
+        saveEasel(easel, pictures: pictures, in: macs.easelsA)
+        macs.syncAToB()
+        expect(macs.syncB.error != nil, "sync on the second Mac reports the easel it couldn't save")
+        let exported = macs.dir.appendingPathComponent("export", isDirectory: true)
+        expect(answer { macs.syncA.export(to: exported, done: $0) } == .some(nil), "the first Mac exports")
+        expect(answer { macs.syncB.importBundle(from: exported, done: $0) }??.isEmpty == false, "Import… reports the easels it couldn't save")
+    }
+
+    /// A manifest path that names no easel file or picture is never read or written, here or in the folder.
+    @MainActor
+    private static func syncNeverTouchesABadEaselPath() {
+        let macs = EaselMacs([pictured("Safe")])
+        defer { macs.done() }
+        let planted = Data("not an easel".utf8)
+        let target = macs.bundle.appendingPathComponent("escape.json")
+        try? planted.write(to: target)
+        guard var bad = macs.manifest else { return expect(false, "the first Mac wrote a manifest") }
+        bad.easels?["Easels/../escape.json"] = SHA256.hash(data: planted).map { String(format: "%02x", $0) }.joined()
+        bad.device = "Mini"; bad.deviceID = "mini"; bad.id = UUID()
+        bad.writtenAt = macs.clockB.now.addingTimeInterval(5)
+        macs.write(bad)
+        let reads = macs.syncB.easelReads
+        macs.clockB.advance(by: 10); macs.syncB.poll()
+        expect(!macs.syncB.otherDevices.contains("Mini"), "a manifest naming a path outside the easels is not applied")
+        expect(macs.syncB.easelReads == reads, "and the path is never read")
+        expect(!FileManager.default.fileExists(atPath: macs.easelsB.deletingLastPathComponent().appendingPathComponent("escape.json").path),
+               "nothing is written outside this Mac's easel folder")
+        for _ in 0..<25 { macs.clockB.advance(by: 30) }
+        expect(macs.manifest?.deviceID == "macbook" && macs.manifest?.easels?.keys.allSatisfy { SettingsSync.easelPath($0) != nil } == true,
+               "the Mac puts the folder right with a bundle naming easel paths only")
+        expect((try? Data(contentsOf: target)) == planted, "and leaves the file the bad path named as it was")
+    }
+
+    /// An easel saved here goes up a few seconds later, like a sidebar change: no easel code calls sync. The
+    /// watcher on the easel folder reports the save (`easelFolderWatcherReportsASave`).
+    @MainActor
+    private static func syncWritesSoonAfterAnEaselChange() {
+        let macs = EaselMacs()
+        defer { macs.done() }
+        let (easel, pictures) = pictured("Made after sync was on")
+        saveEasel(easel, pictures: pictures, in: macs.easelsA)
+        macs.syncA.changedHere()
+        macs.clockA.advance(by: SettingsSync.writeSoonDelay)
+        expect(macs.manifest?.easels?["Easels/\(easel.id.uuidString).json"] != nil, "an easel saved here goes up 3 s later, before the next look")
+    }
+
+    /// The watcher sync puts on the easel folder reports a save in it. It waits on the kernel's event, not on the
+    /// app's clock; the bound only ends a run in which the event never comes.
+    @MainActor
+    private static func easelFolderWatcherReportsASave() {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("cra-easel-watch-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let reported = DispatchSemaphore(value: 0)
+        let watcher = SettingsSyncService.watch(folder, on: DispatchQueue(label: "easel-watch-test")) { reported.signal() }
+        defer { watcher?.cancel() }
+        saveEasel(Easel(title: "Saved while watched"), in: folder)
+        expect(reported.wait(timeout: .now() + 30) == .success, "a save in the easel folder is reported")
+    }
+
+    /// An idle look reads, hashes and decodes no easel or picture, on the Mac that wrote and on the one that applied.
+    @MainActor
+    private static func syncLooksWithoutReadingAnIdleEasel() {
+        let macs = EaselMacs([pictured("One"), pictured("Two")])
+        defer { macs.done() }
+        macs.syncA.poll(); macs.syncB.poll()
+        let (readsA, decodesA) = (macs.syncA.easelReads, macs.syncA.easelDecodes)
+        let (readsB, decodesB) = (macs.syncB.easelReads, macs.syncB.easelDecodes)
+        for _ in 0..<3 { macs.clockA.advance(by: 30); macs.clockB.advance(by: 30) }
+        expect(macs.syncA.easelReads == readsA && macs.syncA.easelDecodes == decodesA,
+               "an idle look on the writing Mac reads no easel (\(macs.syncA.easelReads - readsA) reads, \(macs.syncA.easelDecodes - decodesA) decodes)")
+        expect(macs.syncB.easelReads == readsB && macs.syncB.easelDecodes == decodesB,
+               "nor on the Mac that applied it (\(macs.syncB.easelReads - readsB) reads, \(macs.syncB.easelDecodes - decodesB) decodes)")
+    }
+
+    /// An easel open in a tab is up to 0.4 s ahead of its file: the change goes onto its canvas, which saves it.
+    @MainActor
+    private static func syncChangesAnOpenEaselOnItsCanvas() {
+        let (easel, pictures) = pictured("Open in a tab")
+        let macs = EaselMacs([(easel, pictures)])
+        defer { macs.done() }
+        var canvas = easel
+        macs.syncB.changeOpenEasel = { id, change in
+            guard id == easel.id else { return false }
+            if let changed = change(canvas) { canvas = changed }
+            return true
+        }
+        var onA = easel
+        onA.title = "Renamed on the other Mac"
+        saveEasel(onA, in: macs.easelsA)
+        let file = macs.easelsB.appendingPathComponent(easel.id.uuidString + ".json")
+        let before = try? Data(contentsOf: file)
+        macs.syncAToB()
+        expect(canvas.title == "Renamed on the other Mac", "an easel open in a tab takes the change on its canvas")
+        expect(before != nil && (try? Data(contentsOf: file)) == before, "and sync writes no file for it: the canvas saves it")
+    }
+
+    // promise: #921
+    /// The dead tab reported on X (27 Nov 2026): two tabs made into a split on one Mac while the other
+    /// Mac looked at them. The merge gave each tab the other Mac's parent, Today, and kept the split with
+    /// no panes: a row with only a close button that did nothing, synced to every Mac.
+    @MainActor
+    private static func syncKeepsASplitMadeWhileTheOtherMacLooked() {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("cra-sync-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let clockA = ManualScheduler(), clockB = ManualScheduler(now: clockA.now)
+        let a = AppComposition(clock: clockA).store
+        let first = a.createTab(url: "https://codepen.io/vscode", title: "VS Code Extension – CodePen")
+        let second = a.createTab(url: "https://codepen.io/mcp", title: "MCP – CodePen")
+        let syncA = SettingsSyncService(store: a, clock: clockA, device: "Studio", deviceID: "studio")
+        expect(syncA.enable(folder: folder) == .synced, "split sync: the first Mac writes its bundle")
+        let b = SidebarStore(clock: clockB)
+        let syncB = SettingsSyncService(store: b, clock: clockB, device: "MacBook", deviceID: "macbook")
+        guard case .bundleFound = syncB.enable(folder: folder) else { return expect(false, "split sync: the second Mac finds the bundle") }
+        syncB.useRemote()
+        expect(b.item(first.id) != nil && b.item(second.id) != nil, "split sync: both Macs have both tabs")
+
+        // The second Mac looks at both tabs and writes; the first, not having looked yet, splits them.
+        clockB.advance(by: 10)
+        b.selectTab(first.id)
+        b.selectTab(second.id)
+        syncB.poll()
+        clockA.advance(by: 20)
+        guard let split = a.createSplit(with: [first.id, second.id]) else { return expect(false, "split sync: the split is made") }
+        syncA.poll()
+        syncB.poll()
+        for (mac, store) in [("first", a), ("second", b)] {
+            expect(store.item(split.id)?.children == [first.id, second.id],
+                   "split sync: the split keeps both its panes on the \(mac) Mac, got \(store.item(split.id)?.children.count ?? -1)")
+            expect(store.item(first.id)?.parentID == split.id && store.item(second.id)?.parentID == split.id,
+                   "split sync: both tabs are in the split on the \(mac) Mac")
+            expect(store.document.items.allSatisfy { !$0.isSplit || $0.children.count >= 2 }, "split sync: no split without panes on the \(mac) Mac")
+            expect(store.integrityProblems().isEmpty, "split sync: the \(mac) Mac's sidebar is sound: \(store.integrityProblems())")
+        }
+        syncA.disable()
+        syncB.disable()
+    }
+
+    // promise: #921
+    /// A split with no panes, or one, as a Cra before the fix synced to every Mac: it goes when the
+    /// sidebar loads or a bundle is applied, its pane in its place, so the row that could not be closed
+    /// is gone.
+    @MainActor
+    private static func thinSplitsGoOnLoad() {
+        let source = AppComposition(clock: ManualScheduler()).store
+        _ = source.createTab(url: "https://codepen.io/before", title: "Before")
+        let lone = source.createTab(url: "https://codepen.io/lone", title: "Lone")
+        _ = source.createTab(url: "https://codepen.io/after", title: "After")
+        let today = source.focusedSpace.todayContainerID
+        let listed = source.item(today)?.children ?? []
+        var doc = source.document
+        var empty = SidebarItem.split(parent: today)
+        var single = SidebarItem.split(parent: today)
+        single.children = [lone.id]
+        empty.children = []
+        doc.items = doc.items.map { it in
+            var it = it
+            if it.id == lone.id { it.parentID = single.id }
+            // Where the lone tab was, its split, and an empty one after it.
+            if it.id == today { it.children = it.children.flatMap { $0 == lone.id ? [single.id, empty.id] : [$0] } }
+            return it
+        } + [empty, single]
+
+        let synced = SidebarStore(clock: ManualScheduler())
+        synced.replace(document: doc)
+        expect(synced.item(empty.id) == nil && synced.item(single.id) == nil, "thin splits: an applied bundle's splits without two panes go")
+        expect(synced.item(today)?.children == listed, "thin splits: the lone pane takes its split's place")
+        expect(synced.item(lone.id)?.parentID == today && synced.integrityProblems().isEmpty, "thin splits: the sidebar is sound after a bundle: \(synced.integrityProblems())")
+
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try? encoder.encode(doc).write(to: AppPaths.file("sidebar.json"))
+        let launched = SidebarStore(clock: ManualScheduler())
+        expect(launched.item(empty.id) == nil && launched.item(single.id) == nil, "thin splits: a saved sidebar's splits without two panes go at launch")
+        expect(launched.item(today)?.children == listed, "thin splits: at launch the lone pane takes its split's place")
+        expect(launched.integrityProblems().isEmpty, "thin splits: the sidebar is sound after a launch")
+    }
+
     /// A Blank Window is one Mac's window: its sidebar never goes to the other Mac, and a bundle
     /// from the other Mac leaves this one's Blank Windows and their tabs alone.
     @MainActor
@@ -5236,8 +7792,8 @@ enum StoreTests {
     }
 
     // promise: #257
-    /// A page's "Open Link in Split View" (#257): the link opens in a new pane right after the
-    /// page it was clicked in, as the open pane; a split of four panes takes no more.
+    /// A page's "Open Link in Split View" (#257): the link opens in a new pane of the page's split, at its end since
+    /// #1112 (Arc), as the open pane; a split of four panes takes no more.
     @MainActor
     private static func openLinkInSplit() {
         let store = AppComposition(clock: ManualScheduler()).store
@@ -5254,10 +7810,10 @@ enum StoreTests {
         expect(store.children(of: today).map(\.id) == [split!.id], "the split takes the tab's place in Today")
 
         let second = store.openLinkInSplit("https://example.com/entry-2", from: list.id, window: main)!
-        expect(store.paneTabIDs(for: list.id) == [list.id, second.id, entry!.id],
-               "from a pane of a split the link joins it right after that pane")
+        expect(store.paneTabIDs(for: list.id) == [list.id, entry!.id, second.id],
+               "from a pane of a split the link joins it at the end, as in Arc (#1112)")
         let third = store.openLinkInSplit("https://example.com/entry-3", from: entry!.id, window: main)!
-        expect(store.paneTabIDs(for: list.id) == [list.id, second.id, entry!.id, third.id], "up to four panes")
+        expect(store.paneTabIDs(for: list.id) == [list.id, entry!.id, second.id, third.id], "up to four panes")
         expect(store.openLinkInSplit("https://example.com/entry-4", from: list.id, window: main) == nil
                && store.paneTabIDs(for: list.id).count == 4 && store.selectedTabID(window: main) == third.id,
                "a fifth is refused and nothing changes (the window says Cannot Add New Pane)")
@@ -5269,6 +7825,23 @@ enum StoreTests {
                "a pinned tab stays where it is: the split goes in Today with a copy of its page, as Add Split View does")
         expect(store.openLinkInSplit("https://example.com/x", from: UUID(), window: main) == nil, "no tab, no pane")
         expect(store.integrityProblems().isEmpty, "and the sidebar stays sound")
+    }
+
+    // promise: #1112
+    /// Open Link in Split View (and ⌥-click) from the left pane of a split adds the link's pane at the end, as Arc does:
+    /// Arc 1.175.0 measured 3 Dec 2026, a Blank Window with A | B, focus on A, A's link "Open Link in Split View" gave
+    /// A | B | C. Cra put it right after A (A | C | B), so the order came out reversed against Arc (#1112, neoswallow).
+    @MainActor
+    private static func openLinkInSplitAddsAtTheEnd() {
+        let store = AppComposition(clock: ManualScheduler()).store
+        let sid = store.createSpace(title: "Link Split End", emoji: "🔗").id
+        let main = store.activeWindowID
+        let a = store.createTab(url: "https://example.com/a", in: sid, window: main)
+        let b = store.openLinkInSplit("https://example.com/b", from: a.id, window: main)!
+        expect(store.paneTabIDs(for: a.id) == [a.id, b.id], "from a lone tab the link opens beside it")
+        let c = store.openLinkInSplit("https://example.com/c", from: a.id, window: main)!
+        expect(store.paneTabIDs(for: a.id) == [a.id, b.id, c.id], "from the left pane the link goes at the end (Arc)")
+        expect(store.selectedTabID(window: main) == c.id, "and is the open pane")
     }
 
     // promise: #498
@@ -5566,6 +8139,45 @@ enum StoreTests {
         store.setAllFoldersExpanded(true, inSpace: sid)
         expect(store.isExpanded(outer.id) && store.isExpanded(inner.id), "and they all open again")
         expect(!store.isExpanded(elsewhere.id), "another space's folders stay as they were")
+    }
+
+    // promise: #1014
+    /// With the pinned tabs collapsed into the space's name, a Today tab dropped on the name joins the pinned tabs, at
+    /// the end, as Pin Tab puts it; picked tabs go in together, in their order, a split once. The section stays
+    /// collapsed, and the open tab, pinned while open, isn't listed under the name until it comes on screen again
+    /// (Arc 1.174.3, offline copy, 30 Nov 2026).
+    @MainActor
+    private static func dropOnCollapsedSpaceNamePins() {
+        let store = AppComposition(clock: ManualScheduler()).store
+        let sid = store.createSpace(title: "Pins", emoji: "📌").id
+        let space = { store.space(sid)! }
+        for p in ["p1", "p2"] { _ = store.createTab(url: "https://example.com/\(p)", in: sid, select: false, parent: space().pinnedContainerID) }
+        let open = store.createTab(url: "https://example.com/open", in: sid, select: true).id
+        let a = store.createTab(url: "https://example.com/a", in: sid, select: false).id
+        let b = store.createTab(url: "https://example.com/b", in: sid, select: false).id
+        let c = store.createTab(url: "https://example.com/c", in: sid, select: false).id
+        store.togglePinnedCollapsed(sid)
+        let pinnedIDs = { store.children(of: space().pinnedContainerID).map(\.id) }
+        let pinned = pinnedIDs()
+
+        store.pinDropped([open], in: sid)
+        expect(pinnedIDs() == pinned + [open], "a Today tab dropped on the collapsed name is pinned last (#1014)")
+        expect(store.isPinnedCollapsed(sid), "the pinned tabs stay collapsed")
+        expect(store.listedPinnedItems(in: space()).isEmpty, "and the open tab, pinned while open, isn't listed under the name, as in Arc")
+        let elsewhere = store.createTab(url: "https://example.com/elsewhere", in: sid, select: true).id
+        store.selectTab(open)
+        expect(store.listedPinnedItems(in: space()).map(\.id) == [open], "once it comes on screen again it is")
+        store.selectTab(elsewhere)
+
+        guard let split = store.createSplit(with: [b, c]) else { return expect(false, "a split of b and c") }
+        store.pinDropped([a, b, c], in: sid)
+        expect(pinnedIDs() == pinned + [open, a, split.id], "picked tabs pin together in order, a split once")
+        expect(!store.children(of: space().todayContainerID).contains { [a, split.id].contains($0.id) }, "and leave Today")
+
+        let other = store.createSpace(title: "Other", emoji: "🧭").id
+        let stranger = store.createTab(url: "https://example.com/s", in: other, select: false).id
+        store.pinDropped([stranger], in: sid)
+        expect(store.spaceID(ofItem: stranger) == other && !store.isPinned(stranger), "another space's tab isn't taken")
     }
 
     // promise: #266

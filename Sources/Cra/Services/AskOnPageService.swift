@@ -48,7 +48,8 @@ final class AskOnPageService {
         }
     }
 
-    @PerceptionIgnored private let browsers: BrowserManager
+    /// The window's page: a browser window's BrowserManager, or a Peek's page (#1097).
+    @PerceptionIgnored private let browsers: any AskOnPagePageSource
     @PerceptionIgnored private let enabled: @MainActor () -> Bool
     @PerceptionIgnored private let available: @MainActor () -> Bool
     @PerceptionIgnored private let generate: Generate
@@ -64,7 +65,7 @@ final class AskOnPageService {
     @PerceptionIgnored private var pendingSnapshot: AskOnPage.Answer?
     @PerceptionIgnored private var snapshotFlush: ScheduledWork?
 
-    init(browsers: BrowserManager, settingsStore: SidebarStore? = nil, enabled: @escaping @MainActor () -> Bool,
+    init(browsers: any AskOnPagePageSource, settingsStore: SidebarStore? = nil, enabled: @escaping @MainActor () -> Bool,
          available: @escaping @MainActor () -> Bool = { TidyTabsService.shared.currentModelAvailable && AskOnPageLocalModel.isAvailable },
          clock: Scheduler? = nil, countTokens: AskOnPagePrompt.TokenCount? = nil, generate: Generate? = nil) {
         self.browsers = browsers; self.enabled = enabled; self.available = available

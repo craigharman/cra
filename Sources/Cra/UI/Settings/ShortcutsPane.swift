@@ -92,7 +92,7 @@ struct ShortcutsPane: View {
             }
             .padding(.horizontal, 14).frame(height: 46)
             .background(Color.primary.opacity(0.08))
-            ScrollView(.vertical) {
+            SettingsScrollView {
                 LazyVStack(spacing: 0, pinnedViews: []) {
                     // Ventura: one helper per group, or the nested tracking closures time out the type checker.
                     ForEach(visible, id: \.title) { group in WithPerceptionTracking { section(group.title, group.actions) } }
@@ -354,6 +354,8 @@ enum ShortcutDescriptions {
         "hardReload": "Reload the page, ignoring cached content.",
         "clearCache": "Clear the browser cache and reload the page.",
         "clearCookies": "Clear this site’s cookies and reload the page.",
+        "clearSiteData": "Clear everything this site stores and reload the page, ignoring cached content.",
+        "openPasswords": "Open this space’s saved passwords, searched for the site you’re on.",
         "toggleDeveloperMode": "Show the full URL and developer tools for this site.",
         "resetZoom": "Return the page to its actual size.",
         "zoomIn": "Make the page larger.",
@@ -372,7 +374,8 @@ enum ShortcutDescriptions {
         "previousSplitPane": "Focus the previous split pane.",
         "nextSpace": "Switch to the next space, or out of the Library to the first one.",
         "previousSpace": "Switch to the previous space. On the first space, open the Library.",
-        "editSpace": "Change the space’s name, emoji and theme.",
+        "editTheme": "Open the space’s theme editor: its colours, grain and light or dark.",
+        "renameSpace": "Give the current space a new name.",
         "changeProfile": "Pick the profile the space’s sign-ins, cookies and extensions come from.",
         "deleteSpace": "Delete the current space.",
         "manageSpaces": "Open the Library’s Spaces page: every space side by side, to reorder or edit them.",
@@ -400,6 +403,7 @@ enum ShortcutDescriptions {
         "settings": "Open Settings.",
         "setDefaultBrowser": "Make Cra the default browser.",
         "importData": "Bring tabs, spaces and extensions over from Arc or Dia.",
+        "connectAgent": "Let Claude, Codex, Cursor or another AI agent on this Mac use Cra.",
         "rebuildArcProfiles": "Put spaces imported from Arc back on their Arc profiles, with their sign-ins and extensions.",
         "clearBrowsingData": "Delete history, cookies and cached files with Chrome’s dialog.",
         "languageSettings": "Choose the languages websites show their pages in, for this space’s profile.",

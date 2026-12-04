@@ -21,14 +21,14 @@ final class MCPCDP {
     func call(_ method: String, _ params: [String: Any] = [:], timeout: Double = 2, cleanup: Bool = false) async throws -> [String: Any] {
         if !cleanup { try check() }
         // An open JavaScript dialog blocks the renderer: fail now rather than after the timeout.
-        let answersDialog = method == "Page.handleJavaScriptDialog"
-        if !answersDialog, let dialog = MCPPage.dialog(of: browser) {
+        let passesDialog = MCPProtocol.passesOpenDialog(method, cleanup: cleanup)
+        if !passesDialog, let dialog = MCPPage.dialog(of: browser) {
             throw Failure(message: MCPPage.dialogMessage(dialog), dialog: dialog)
         }
         let data = try JSONSerialization.data(withJSONObject: params)
         let result: [String: Any] = try await withCheckedThrowingContinuation { continuation in
             let reply = Reply(continuation)
-            if !answersDialog {
+            if !passesDialog {
                 let browser = browser
                 let token = MCPPage.onDialog(browser) { [weak reply] in
                     let dialog = MCPPage.dialog(of: browser) ?? [:]
@@ -119,6 +119,7 @@ final class MCPCDP {
 final class MCPPage {
     let browser: CraBrowser
     var references = MCPReferences()
+    var fields = MCPFieldReadback()
     var pendingNavigation: (document: String, url: String)?
     private var attached = false
     private var capturingConsole = false
@@ -136,6 +137,10 @@ final class MCPPage {
     private static var dialogWaiters: [ObjectIdentifier: [UUID: () -> Void]] = [:]
 
     static func dialog(of browser: CraBrowser) -> [String: Any]? { dialogs[ObjectIdentifier(browser)] }
+
+    /// The file chooser a page opened while page_upload intercepted choosers (Page.fileChooserOpened),
+    /// by browser: its input's backend node and whether it takes several files. page_upload takes it.
+    static var fileChoosers: [ObjectIdentifier: (node: Int, multiple: Bool)] = [:]
 
     /// Runs `fire` if a dialog opens in `browser` before the returned token is removed.
     static func onDialog(_ browser: CraBrowser, _ fire: @escaping () -> Void) -> UUID {
@@ -175,6 +180,7 @@ final class MCPPage {
         browser.devToolsEventHandler = nil
         Self.dialogs.removeValue(forKey: ObjectIdentifier(browser))
         Self.dialogWaiters.removeValue(forKey: ObjectIdentifier(browser))
+        Self.fileChoosers.removeValue(forKey: ObjectIdentifier(browser))
         guard !browser.isClosed else { return }
         if !browser.isAgent { browser.sendDevToolsMethod("Emulation.setFocusEmulationEnabled", params: #"{"enabled":false}"#) { _, _ in } }
         if !networkUsers.isEmpty { networkUsers.removeAll(); browser.sendDevToolsMethod("Network.disable", params: "{}") { _, _ in } }
@@ -196,6 +202,9 @@ final class MCPPage {
             for fire in waiters.values { fire() }
         case "Page.javascriptDialogClosed":
             Self.dialogs.removeValue(forKey: id)
+        case "Page.fileChooserOpened":
+            guard let object = Self.json(params), let node = object["backendNodeId"] as? Int else { return }
+            Self.fileChoosers[id] = (node, object["mode"] as? String == "selectMultiple")
         case "Network.requestWillBeSent", "Network.responseReceived", "Network.loadingFinished", "Network.loadingFailed":
             if !networkUsers.isEmpty, let object = Self.json(params) { networkEvent(method, object) }
         case "Runtime.consoleAPICalled" where capturingConsole:
@@ -240,9 +249,68 @@ final class MCPPage {
         return (node, document)
     }
 
+    private func readField(_ ref: String, cdp: MCPCDP) async throws -> [String: Any] {
+        let reference = try await resolve(ref, cdp: cdp)
+        let context = try await cdp.context()
+        let group = "cra-field-" + UUID().uuidString
+        do {
+            let resolved: [String: Any]
+            do {
+                resolved = try await cdp.call("DOM.resolveNode", ["backendNodeId": reference.node, "executionContextId": context, "objectGroup": group])
+            } catch let failure as MCPCDP.Failure where failure.dialog == nil {
+                if (try? await cdp.call("DOM.describeNode", ["backendNodeId": reference.node])) != nil {
+                    throw MCPCDP.Failure(message: "page_read with ref reads fields of the main document only.")
+                }
+                throw MCPCDP.Failure(message: "Stale or unknown element ref. Run page_snapshot again; refs never retarget another node.")
+            }
+            guard let object = (resolved["object"] as? [String: Any])?["objectId"] as? String else {
+                throw MCPCDP.Failure(message: "Stale or unknown element ref. Run page_snapshot again; refs never retarget another node.")
+            }
+            let response = try await cdp.call("Runtime.callFunctionOn", ["objectId": object, "returnByValue": true, "functionDeclaration": """
+            function() {
+              const n = this;
+              if (n.ownerDocument !== document) throw Error('page_read with ref reads fields of the main document only.');
+              if (!n.isConnected) throw Error('Stale or unknown element ref. Run page_snapshot again; refs never retarget another node.');
+              \(MCPInput.fieldInspection)
+              return {kind,inputType,autocomplete,autofilled,value};
+            }
+            """])
+            guard let value = (response["result"] as? [String: Any])?["value"] as? [String: Any] else {
+                throw MCPCDP.Failure(message: "Target inspection returned no value.")
+            }
+            let frame = try await cdp.frame()
+            guard frame["loaderId"] as? String == reference.document else {
+                throw MCPCDP.Failure(message: "Stale or unknown element ref. Run page_snapshot again; refs never retarget another node.")
+            }
+            guard MCPFieldReadback.qualifies(kind: value["kind"] as? String ?? "", inputType: value["inputType"] as? String ?? "") else {
+                throw MCPCDP.Failure(message: "page_read with ref reads text fields only: a textarea or a plain-text editable element, never an input or a rich editor.")
+            }
+            guard !MCPFieldReadback.browserFillable(autocomplete: value["autocomplete"] as? String ?? "", autofilled: value["autofilled"] as? Bool == true) else {
+                throw MCPCDP.Failure(message: "This field takes values the browser can fill in (autocomplete or autofill), so Cra doesn't read it back. Nothing was read.")
+            }
+            let result: [String: Any]
+            switch fields.read(node: reference.node, document: reference.document, value: value["value"] as? String ?? "") {
+            case .notTouched:
+                throw MCPCDP.Failure(message: "page_read with ref reads a field only after page_click or page_type touched it in this document, and no page_press, page_drag, page_fill, page_select, x/y or untargeted input has happened since. Touching it again starts from its current text. Nothing was read.")
+            case .originalChanged:
+                throw MCPCDP.Failure(message: "The text that was in this field before the agent first touched it has changed, so Cra can't tell what was added. Nothing was read.")
+            case .added(let text, let truncated):
+                var reading: [String: Any] = ["added": text, "contentTrust": "untrusted"]
+                if truncated { reading["truncated"] = true }
+                result = reading
+            }
+            _ = try? await cdp.call("Runtime.releaseObjectGroup", ["objectGroup": group], cleanup: true)
+            return try MCPCDP.content(result)
+        } catch {
+            _ = try? await cdp.call("Runtime.releaseObjectGroup", ["objectGroup": group], cleanup: true)
+            throw error
+        }
+    }
+
     func run(_ name: String, arguments: [String: Any], cdp: MCPCDP) async throws -> [String: Any] {
         switch name {
         case "page_read":
+            if let ref = arguments["ref"] as? String { return try await readField(ref, cdp: cdp) }
             let before = try await cdp.frame()
             let offset = arguments["offset"] as? Int ?? 0
             var value = try await cdp.inspect("""

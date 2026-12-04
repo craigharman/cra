@@ -24,17 +24,53 @@ enum TestGesture {
     /// sees what a real click there does, while the pointer and the front app stay put.
     /// `modifiers`: keys held through the click (an Option-click on a link, #298). `right`: the
     /// right button (Back's history menu, #416).
-    static func click(at point: NSPoint, in window: NSWindow, clicks: Int = 1, modifiers: NSEvent.ModifierFlags = [], right: Bool = false) {
+    /// `gap`: seconds between a multi-click's presses, still counted as one double-click (#1087: a slower pair).
+    static func click(at point: NSPoint, in window: NSWindow, clicks: Int = 1, modifiers: NSEvent.ModifierFlags = [],
+                      right: Bool = false, gap: TimeInterval = 0) {
         let (down, up): (NSEvent.EventType, NSEvent.EventType) = right ? (.rightMouseDown, .rightMouseUp) : (.leftMouseDown, .leftMouseUp)
         // A double-click is two presses, the second with clickCount 2, as AppKit counts them.
-        for count in 1...max(clicks, 1) {
+        func press(_ count: Int) {
             for (type, pressure) in [(down, Float(1)), (up, 0)] {
                 guard let e = NSEvent.mouseEvent(with: type, location: point, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
                                                  windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: count,
                                                  pressure: pressure) else { return }
-                NSApp.postEvent(e, atStart: false)
+                post(e)
             }
         }
+        for count in 1...max(clicks, 1) {
+            if gap > 0, count > 1 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + gap * Double(count - 1)) { press(count) }
+            } else {
+                press(count)
+            }
+        }
+    }
+
+    /// The times of the presses posted here (the last few), so a click a test made is never taken for the one that
+    /// brought Cra forward: AppKit activates a background copy on the posted press, after its timestamp, which #1015's
+    /// rule reads as a click from behind another app, and the sidebar row ignored it (every scenario's plain click on a
+    /// row since 010a5712b).
+    private static var postedPresses: [TimeInterval] = []
+
+    /// Whether `event` is a press posted here, not the pointer's.
+    /// Within a microsecond: the queue hands the event back on the window server's nanosecond clock.
+    static func posted(_ event: NSEvent) -> Bool { postedPresses.contains { abs($0 - event.timestamp) < 1e-6 } }
+
+    private static func post(_ e: NSEvent) {
+        if [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(e.type) {
+            postedPresses.append(e.timestamp)
+            if postedPresses.count > 16 { postedPresses.removeFirst() }
+        }
+        NSApp.postEvent(e, atStart: false)
+    }
+
+    /// One left-button event at a point of the window, through the app's event queue: a press held
+    /// (`.leftMouseDown`) or let go (`.leftMouseUp`), as the pointer's.
+    static func button(_ type: NSEvent.EventType, at point: NSPoint, in window: NSWindow) {
+        guard let e = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                         windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                                         pressure: type == .leftMouseDown ? 1 : 0) else { return }
+        post(e)
     }
 
     /// A left-button press at a point of the window, moved by `delta` in `steps` drags and released
@@ -52,7 +88,7 @@ enum TestGesture {
             guard let e = NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                              windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
                                              pressure: pressure) else { return }
-            NSApp.postEvent(e, atStart: false)
+            post(e)
         }
     }
 
@@ -72,7 +108,7 @@ enum TestGesture {
                 let hit = target?.contentView?.superview?.hitTest(e.locationInWindow).map { String(describing: Swift.type(of: $0)) } ?? "nothing"
                 CraLog.note("middle click event: window \(e.windowNumber) (asked \(window.windowNumber)) at \(Int(e.locationInWindow.x)),\(Int(e.locationInWindow.y)) (asked \(Int(point.x)),\(Int(point.y))) button \(e.buttonNumber), hits \(hit); screen point \(Int(cg.location.x)),\(Int(cg.location.y))")
             }
-            NSApp.postEvent(e, atStart: false)
+            post(e)
         }
     }
 
@@ -128,8 +164,10 @@ enum TestGesture {
     /// page's own handlers and OnKeyEvent see it as they see a typed one (who gets a shortcut, #374).
     /// The page's view is found under `roots` (Chromium's own window when Chrome hosts the page), else
     /// it is `window`'s first responder (an embedded page that has the keyboard).
+    /// `throughApp`: through the application's sendEvent:, its key monitors first, as a typed key comes in to
+    /// a page in Cra's own window (⌘Z's undo close is decided there, #1010).
     static func pageKey(_ characters: String, keyCode: UInt16, modifiers: NSEvent.ModifierFlags, in roots: [NSView], window: NSWindow?,
-                        fromKeyboard: Bool = false) {
+                        fromKeyboard: Bool = false, throughApp: Bool = false) {
         func isPage(_ v: NSView) -> Bool { NSStringFromClass(type(of: v)) == "RenderWidgetHostViewCocoa" }
         func pageView(_ v: NSView) -> NSView? { isPage(v) ? v : v.subviews.lazy.compactMap(pageView).first }
         let focused = (window?.firstResponder as? NSView).flatMap { isPage($0) ? $0 : nil }
@@ -142,7 +180,7 @@ enum TestGesture {
             guard let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
                                            windowNumber: target.windowNumber, context: nil, characters: characters,
                                            charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode) else { return }
-            target.sendEvent(asTyped(e, fromKeyboard: fromKeyboard))
+            if throughApp { NSApp.sendEvent(asTyped(e, fromKeyboard: fromKeyboard)) } else { target.sendEvent(asTyped(e, fromKeyboard: fromKeyboard)) }
         }
     }
 
@@ -185,11 +223,16 @@ enum TestGesture {
         return event(e, at: point)
     }
 
-    /// Two fingers on the trackpad that don't move: a continuous scroll with no deltas.
-    static func trackpadScroll(_ phase: TrackpadPhase, at point: NSPoint) -> NSEvent? {
-        guard let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: 0, wheel2: 0, wheel3: 0) else { return nil }
+    /// Two fingers on the trackpad: a continuous scroll, by `dx, dy` points (none: they rest). With
+    /// `momentum` (CGMomentumScrollPhase: 1 begins, 2 goes on, 3 ends) it is the scroll the trackpad
+    /// sends on after a flick, which has no phase of its own.
+    static func trackpadScroll(_ phase: TrackpadPhase?, dx: Double = 0, dy: Double = 0, momentum: Int64 = 0, at point: NSPoint) -> NSEvent? {
+        guard let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(dy), wheel2: Int32(dx), wheel3: 0) else { return nil }
         e.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
-        e.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase.rawValue)
+        e.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase?.rawValue ?? 0)
+        e.setIntegerValueField(.scrollWheelEventMomentumPhase, value: momentum)
+        e.setDoubleValueField(.scrollWheelEventPointDeltaAxis1, value: dy)
+        e.setDoubleValueField(.scrollWheelEventPointDeltaAxis2, value: dx)
         return event(e, at: point)
     }
 

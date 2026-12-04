@@ -27,7 +27,7 @@ struct ProfilesPane: View {
             HStack(alignment: .top, spacing: 10) {
                 list(current: current)
                     .frame(width: 205)
-                ScrollView(.vertical) { detail(for: current).padding(.bottom, 1) }
+                SettingsScrollView { detail(for: current).padding(.bottom, 1) }
                     .scrollIndicators(.automatic)
                     .frame(maxWidth: .infinity)
             }
@@ -122,7 +122,7 @@ struct ProfilesPane: View {
             set: { store.settings.setAutoArchive($0, profileID: profileID, otherProfiles: store.profiles.map(\.id)) })
         VStack(alignment: .leading, spacing: 0) {
             SettingsCard {
-                SettingsCardRow { Text("Search engine").font(.system(size: 13)) } trailing: { SearchEnginePicker(store: store) }
+                SettingsCardRow { Text("Search engine").font(.system(size: 13)) } trailing: { SearchEnginePicker(store: store, profileID: profileID) }
                 SettingsCardDivider()
                 SettingsCardRow { Text("Manage search").font(.system(size: 13)) } trailing: {
                     Button("Search Settings…") { actions.openProfilePage(SearchEngines.settingsPage, profileID) }
@@ -228,6 +228,8 @@ struct ProfilesPane: View {
                     guard panel.runModal() == .OK, let url = panel.url else { return }
                     l.folder = url.standardizedFileURL.path == DownloadDestinations.downloadsFolder.standardizedFileURL.path ? nil : url.path
                     l.askWhereToSave = false
+                    // A new folder is where the save panel starts too, as Chrome's does (#1091).
+                    l.lastSaveFolder = nil
                 }
                 store.settings.setDownloadLocation(l, profileID: profileID)
             })

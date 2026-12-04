@@ -20,7 +20,7 @@ enum DownloadsTrayMetrics {
 extension SidebarUIState {
     func downloadsHoverChanged() {
         downloadsListWork?.cancel()
-        let open = (libraryHovered || downloadsListHovered) && !DownloadHistory.shared.recent.isEmpty
+        let open = (libraryHovered || downloadsListHovered) && !DownloadHistory.shared.recent(incognito: isIncognito).isEmpty
         guard open != downloadsListOpen else { return }
         let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.downloadsListOpen = open } }
         downloadsListWork = work
@@ -58,7 +58,7 @@ final class DownloadsTrayView: NSView {
 
     private func observe() {
         let (entries, open, _) = withPerceptionTracking {
-            (DownloadHistory.shared.recent, ui.downloadsListOpen, DownloadHistory.shared.thumbnails.count)
+            (DownloadHistory.shared.recent(incognito: ui.isIncognito), ui.downloadsListOpen, DownloadHistory.shared.thumbnails.count)
         } onChange: { [weak self] in
             Task { @MainActor in self?.observe() }
         }

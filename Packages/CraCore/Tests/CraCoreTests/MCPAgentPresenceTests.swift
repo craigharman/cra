@@ -114,6 +114,27 @@ struct MCPAgentPresenceTests {
         #expect(MCPAgentPresence.pillLook(tabWatched: true, opened: true) == .full)
     }
 
+    @Test(.bug("https://github.com/VictorKildahl/cra/discussions/579"))
+    func thePillFollowsTheTabInFrontAtOnce() {
+        let agents = UUID(), mail = UUID(), notes = UUID()
+        func look(_ shown: [UUID], before: [UUID], watched: Bool) -> MCPAgentPresence.PillLook? {
+            MCPAgentPresence.pillLook(shown: shown, before: before, tabWatched: watched)
+        }
+        // Away from the agent's tab: its face at once. The whole pill, with the agent's words about
+        // another site, stayed over the page the user went to until the agent's next step.
+        #expect(look([mail], before: [agents], watched: false) == .face)
+        // Back to the agent's tab, or to a split with it in a pane: the whole pill at once.
+        #expect(look([agents], before: [mail], watched: true) == .full)
+        #expect(look([mail, agents], before: [mail], watched: true) == .full)
+        // From one tab out of sight to another: the face, also when the user had opened the whole
+        // pill from it, since that click opened it over the page they have left.
+        #expect(look([notes], before: [mail], watched: false) == .face)
+        // The same tabs in front (the window drew again for something else, or its panes swapped):
+        // nothing changes, so a pill opened from the face stays open.
+        #expect(look([mail], before: [mail], watched: false) == nil)
+        #expect(look([agents, mail], before: [mail, agents], watched: true) == nil)
+    }
+
     @Test func aWatchedPageScrollsOnlyToWhatIsOutOfView() throws {
         let view = CGSize(width: 1000, height: 800)
         // In view: nothing moves.
@@ -155,6 +176,57 @@ struct MCPAgentPresenceTests {
         #expect(MCPAgentPresence.wheel(dx: 0, dy: 600, watched: true).steps == 15)
     }
 
+    @Test func thePageGlowsOnlyWithItsSwitchOverTheAgentsTabWhileThePillIsUp() {
+        typealias Glow = MCPAgentPresence.PageGlow
+        // The switch on, the pill up, the agent's tab in front: the page glows.
+        #expect(Glow.shows(enabled: true, pillUp: true, tabWatched: true))
+        // The switch off, which it is until the user turns it on: Cra as it was, the pill alone.
+        #expect(!Glow.shows(enabled: false, pillUp: true, tabWatched: true))
+        // Another tab in front: no glow over a page the agent doesn't touch; the pill's face says where it is.
+        #expect(!Glow.shows(enabled: true, pillUp: true, tabWatched: false))
+        // The pill gone (after the agent's last step, with its ×, or at Take Over): the glow goes with it.
+        #expect(!Glow.shows(enabled: true, pillUp: false, tabWatched: true))
+        #expect(!Glow.shows(enabled: true, pillUp: false, tabWatched: false))
+        #expect(!Glow.shows(enabled: false, pillUp: false, tabWatched: false))
+    }
+
+    @Test func thePageGlowBrightensAtAStepUnlessMotionIsReduced() {
+        typealias Glow = MCPAgentPresence.PageGlow
+        let moving = Glow.strength(reduceMotion: false)
+        // A step brightens it a little and it settles back: brighter, yet never past full strength.
+        #expect(moving.rest > 0 && moving.rest < moving.step && moving.step <= 1)
+        #expect(moving.step - moving.rest < 0.5)
+        // Reduce Motion: one strength throughout, no brightening at the steps.
+        let still = Glow.strength(reduceMotion: true)
+        #expect(still.rest == still.step && still.rest > 0 && still.rest <= 1)
+        // Take Over hands the page back at once; the pill's own going fades it out.
+        #expect(Glow.fadeOut(tookOver: true) == 0)
+        #expect(Glow.fadeOut(tookOver: false) > 0 && Glow.fadeOut(tookOver: false) < 1)
+        // A step's rise is quick and its settle slower, and both are over well within the agent's usual
+        // pause between steps.
+        #expect(Glow.rise < Glow.settle && Glow.rise + Glow.settle < 1.5)
+        // Strongest at the page's edge, gone at its depth: a thin 16 pt edge with a long soft tail, never over the page.
+        #expect(Glow.falloff.first?.inset == 0 && Glow.falloff.last?.inset == Glow.depth && Glow.falloff.last?.alpha == 0)
+        #expect(zip(Glow.falloff, Glow.falloff.dropFirst()).allSatisfy { $0.inset < $1.inset && $0.alpha > $1.alpha })
+        #expect(Glow.depth == 16)
+    }
+
+    /// The glow Victor picked on 3 Dec 2026 from captures in the running app: Dia's own default theme gradient
+    /// (Dia 1.59.0, Themes/Default/Background/Gradient Stop1–6), subtle: 16 pt deep, soft falloff, 0.45 at rest.
+    @Test func thePageGlowIsDiasThemeGradientSubtle() {
+        typealias Glow = MCPAgentPresence.PageGlow
+        let hex = Glow.colours.map { String(format: "%02X%02X%02X", Int(($0.red * 255).rounded()), Int(($0.green * 255).rounded()),
+                                                  Int(($0.blue * 255).rounded())) }
+        #expect(hex == ["FFFFFF", "FFFADE", "F0A775", "A869A3", "865FEF", "4160FF"])
+        #expect(Glow.depth == 16)
+        #expect(Glow.falloff.map(\.alpha) == [0.8, 0.5, 0.18, 0])
+        #expect(Glow.falloff.map(\.inset) == [0, 4, 9.6, 16])
+        let moving = Glow.strength(reduceMotion: false), still = Glow.strength(reduceMotion: true)
+        #expect(moving.rest == 0.45 && moving.step == 0.67)
+        #expect(still.rest == 0.52 && still.step == 0.52)
+    }
+
+
     @Test func eyesLookWhereTheFaceGoes() {
         let right = MCPAgentPresence.gaze(dx: 50, dy: 0, reach: 2)
         #expect(right.dx == 2 && right.dy == 0)
@@ -162,5 +234,77 @@ struct MCPAgentPresenceTests {
         #expect(abs(downLeft.dx + 1.5) < 0.0001 && abs(downLeft.dy - 2) < 0.0001)
         #expect(MCPAgentPresence.gaze(dx: 0.1, dy: 0.2, reach: 2) == CGVector(dx: 0, dy: 0))
         #expect(MCPAgentPresence.gaze(dx: 10, dy: 10, reach: 0) == CGVector(dx: 0, dy: 0))
+    }
+
+    @Test func aFavoritesTileWearsTheFaceWhileAnAgentWorksInItsTab() {
+        let gmail = UUID(), left = UUID(), right = UUID(), elsewhere = UUID()
+        #expect(MCPAgentPresence.tileShowsFace(panes: [gmail], working: [gmail]))
+        #expect(MCPAgentPresence.tileShowsFace(panes: [gmail], working: [elsewhere, gmail]))
+        #expect(!MCPAgentPresence.tileShowsFace(panes: [gmail], working: [elsewhere]))
+        #expect(!MCPAgentPresence.tileShowsFace(panes: [gmail], working: []))
+        // A split favorite is one tile: an agent in any of its panes puts the face on it.
+        #expect(MCPAgentPresence.tileShowsFace(panes: [left, right], working: [right]))
+        #expect(!MCPAgentPresence.tileShowsFace(panes: [left, right], working: [gmail]))
+    }
+
+    /// A split favorite is one tile with an icon per pane (FavoriteTileCells). On a tile shorter than 47 pt the right
+    /// pane's icon reaches the corner: the face goes between the icons, or smaller, and only covers an icon's corner on
+    /// the narrowest tiles, where nothing 8 pt fits beside them (as a Peek's badge does on "Fit more" tiles).
+    @Test func aSplitTilesFaceKeepsClearOfEveryPanesIcon() {
+        func face(_ w: CGFloat, _ h: CGFloat, _ n: Int, vertical: Bool = false) -> (CGRect, [CGRect]) {
+            let icons = FavoriteTileCells.iconFrames(tile: CGSize(width: w, height: h), count: n, vertical: vertical)
+            return (MCPAgentPresence.tileFaceFrame(tile: CGSize(width: w, height: h), icons: icons), icons)
+        }
+        func clear(_ f: CGRect, _ icons: [CGRect]) -> Bool { icons.allSatisfy { !f.intersects($0.insetBy(dx: -1, dy: -1)) } }
+        // The case from the review: 70 x 36, two panes side by side. The right icon is at 45...61 x 10...26, the
+        // corner's face would be at 55...66 x 21...32; it goes over the cut, between the icons.
+        #expect(FavoriteTileCells.frames(in: CGRect(x: 0, y: 0, width: 70, height: 36), count: 2, vertical: false)
+            == [CGRect(x: 0, y: 0, width: 34, height: 36), CGRect(x: 36, y: 0, width: 34, height: 36)])
+        let (between, icons) = face(70, 36, 2)
+        #expect(between == CGRect(x: 29, y: 21, width: 11, height: 11) && clear(between, icons))
+        // A 47 pt tall tile keeps the corner.
+        #expect(face(70, 47, 2).0 == CGRect(x: 55, y: 32, width: 11, height: 11))
+        // Every tile of Arc's grid: one icon or panes one above the other, the corner, clear; panes side by side,
+        // clear on every tile from 56 pt wide; on narrower ones (four to a row), where nothing fits, the corner.
+        for sidebar in stride(from: SidebarWidth.minimum, through: 480, by: 2) {
+            for count in 1...12 {
+                for height in stride(from: TabSize.heightRange.lowerBound, through: TabSize.heightRange.upperBound, by: 1) {
+                    let tile = FavoritesLayout(count: count, width: CGFloat(sidebar) - 16, size: TabSize(height: height)).frame(at: 0).size
+                    for panes in 1...3 {
+                        let (f, icons) = face(tile.width, tile.height, panes, vertical: true)
+                        #expect(clear(f, icons) && f.width == MCPAgentPresence.tileFaceSide, "\(panes) stacked on \(tile)")
+                    }
+                    let (f, icons) = face(tile.width, tile.height, 2)
+                    #expect(clear(f, icons) || tile.width < 56, "2 side by side on \(tile)")
+                    #expect(clear(f, icons) || f == MCPAgentPresence.tileFaceFrame(tile: tile), "falls back to the corner on \(tile)")
+                    #expect(f.width >= MCPAgentPresence.tileFaceMinimum)
+                }
+            }
+        }
+    }
+
+    @Test func theTilesFaceSitsInItsBottomRightCornerClearOfTheIconAndTheMarks() {
+        // Arc's 47 pt tile: 11 pt, 4 pt in from the right and the bottom, a point clear of the 16 pt icon at 15...31.
+        #expect(MCPAgentPresence.tileFaceFrame(tile: CGSize(width: 47, height: 47)) == CGRect(x: 32, y: 32, width: 11, height: 11))
+        #expect(MCPAgentPresence.tileFaceFrame(tile: CGSize(width: 70, height: 36)) == CGRect(x: 55, y: 21, width: 11, height: 11))
+        // Every tile Arc's grid lays out, from the narrowest sidebar up and at every Tab height.
+        for sidebar in stride(from: SidebarWidth.minimum, through: 480, by: 2) {
+            for count in 1...12 {
+                for height in stride(from: TabSize.heightRange.lowerBound, through: TabSize.heightRange.upperBound, by: 1) {
+                    let tile = FavoritesLayout(count: count, width: CGFloat(sidebar) - 16, size: TabSize(height: height)).frame(at: 0).size
+                    let face = MCPAgentPresence.tileFaceFrame(tile: tile)
+                    // The 16 pt icon at the middle, half points dropped (FavoriteTileMetrics): a point clear of it.
+                    let icon = CGRect(x: (tile.width / 2 - 8).rounded(.down), y: (tile.height / 2 - 8).rounded(.down), width: 16, height: 16)
+                    #expect(face.minX >= icon.maxX + 1 || face.minY >= icon.maxY + 1, "icon on \(tile)")
+                    // Under a Peek's badge, a 20 pt square from 4 pt above the top (FavoritePeekBadge), and so under the
+                    // unread dot and Live Calendar's countdown at the top right.
+                    #expect(face.minY >= 16, "badge on \(tile)")
+                    // Inside the open tile's 2 pt rim, which follows its 13 pt corner: the face's round corner stays
+                    // within 11 pt of that corner's centre.
+                    let corner = CGPoint(x: tile.width - 13, y: tile.height - 13)
+                    #expect(hypot(face.midX - corner.x, face.midY - corner.y) + face.width / 2 <= 11, "rim on \(tile)")
+                }
+            }
+        }
     }
 }

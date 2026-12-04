@@ -91,7 +91,7 @@ final class SpacesManagerView: NSView {
         needsLayout = true
     }
 
-    @objc private func newSpace() { actions.editSpace(nil) }
+    @objc private func newSpace() { actions.newSpace() }
 
     private var dragging: (id: UUID, dx: CGFloat)?
 
@@ -147,10 +147,10 @@ private final class SpaceManagerCard: NSView {
     private let symbol = NSImageView()
     private let title = NSTextField.sidebarLabel(size: 13, weight: .semibold)
     private let list: SpaceListView
-    private lazy var brush = SidebarGlyphButton(symbol: "paintbrush.pointed.fill", size: 26, iconSize: 13, help: "Edit Theme Color",
-                                                colors: colors) { [weak self] in
+    private lazy var brush: SidebarGlyphButton = SidebarGlyphButton(symbol: "paintbrush.pointed.fill", size: 26, iconSize: 13,
+                                                                    help: "Edit Theme Color", colors: colors) { [weak self] in
         guard let self, let s = self.store.space(self.spaceID) else { return }
-        self.actions.editSpaceThemeBeside(s, self)
+        self.actions.editSpaceThemeBeside(s, self, self.brush)
     }
     /// Dragging it carries the card along the row; where it is let go is the space's new place.
     private let move = SpaceMoveHandle()
@@ -209,12 +209,12 @@ private final class SpaceManagerCard: NSView {
               let down = NSEvent.mouseEvent(with: .rightMouseDown, location: event.locationInWindow, modifierFlags: [],
                                             timestamp: event.timestamp, windowNumber: event.windowNumber, context: nil,
                                             eventNumber: 0, clickCount: 1, pressure: 1),
-              let m = SpaceMenu.make(spaceID: spaceID, store: store, ui: ui, actions: actions, anchor: self, from: .library, rename: {}) else { return }
+              let m = SpaceMenu.make(spaceID: spaceID, store: store, ui: ui, actions: actions, anchor: self, from: .library) else { return }
         NSMenu.popUpContextMenu(m, with: down, for: self)
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
-        SpaceMenu.make(spaceID: spaceID, store: store, ui: ui, actions: actions, anchor: self, from: .library, rename: {})
+        SpaceMenu.make(spaceID: spaceID, store: store, ui: ui, actions: actions, anchor: self, from: .library)
     }
 
     override func layout() {

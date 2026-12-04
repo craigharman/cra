@@ -22,28 +22,78 @@ final class SearchEngines {
     /// The engine typed searches go to. `legacy` is Cra's own setting: Chromium gets it once while
     /// it has no default of its own, and it stands in until the profile has loaded.
     func defaultEngine(profilePath: String?, legacy: SearchEngine) -> ChromiumSearchEngine {
+        // A pick on the profile's card that waits for the profile to load (#1057).
+        if let waiting = pending[profilePath ?? ""] { return waiting }
         if let chosen = engine(pref: Self.chosenPref, profilePath: profilePath) { return chosen }
+        // A profile that hasn't loaded: the default it had when it last ran, from its Preferences file.
+        if let profilePath, CraCEFRuntime.loadState(ofProfile: profilePath) != 2,
+           let data = try? Data(contentsOf: Self.preferencesFile(profilePath)),
+           let last = ProfileSearchEngine.engine(inPreferencesFile: data) { return last }
         let key = profilePath ?? ""
         // The pref reads as nil until the profile has loaded, as {} once it has and holds no engine.
         if legacy != .google, !migrated.contains(key), CraCEFRuntime.preference(Self.chosenPref, forProfile: profilePath) != nil {
             migrated.insert(key)
+            // Chromium keeps a pick as the engine's GUID and empties the pref above once it has taken it: a profile
+            // with a pick of its own keeps it, or Default's engine would take over every other profile at each launch (#1057).
+            if hasOwnPick(profilePath: profilePath) { return engine(pref: Self.currentPref, profilePath: profilePath) ?? ChromiumSearchEngine(legacy) }
             let engine = ChromiumSearchEngine.migrating(legacy, among: keywords(profilePath: profilePath))
             if setDefault(engine, profilePath: profilePath) { return engine }
         }
         return engine(pref: Self.currentPref, profilePath: profilePath) ?? ChromiumSearchEngine(legacy)
     }
 
-    /// Settings' picker: `engine` becomes the default of every profile that has loaded, as their own
-    /// row for it where they have one, and Cra's setting follows so the others take it when they load.
-    func setDefault(_ engine: ChromiumSearchEngine, store: SidebarStore) {
-        let paths = [nil] + store.profiles.map { AppPaths.chromiumCache.appendingPathComponent($0.directoryName, isDirectory: true).path }
-        for path in paths {
-            let own = keywords(profilePath: path).first { ($0.isBuiltIn && $0.prepopulateID == engine.prepopulateID) || $0.keyword == engine.keyword }
-            setDefault(own ?? engine, profilePath: path)
-        }
-        if let legacy = SearchEngine.allCases.first(where: { ChromiumSearchEngine($0).keyword == engine.keyword }) {
+    /// Settings ▸ Profiles' picker: `engine` becomes that profile's default only, as its own row for it where it has
+    /// one, as in Arc (#1057). A profile that hasn't loaded takes it once it has. Cra's setting follows Default's pick
+    /// only (ProfileSearchEngine.appSettingFollows), so profiles with no engine of their own take Default's.
+    func setDefault(_ engine: ChromiumSearchEngine, profileID: UUID?, store: SidebarStore) {
+        let path = store.profilePath(profile: profileID)
+        let own = keywords(profilePath: path).first { ($0.isBuiltIn && $0.prepopulateID == engine.prepopulateID) || $0.keyword == engine.keyword }
+        setProfileDefault(own ?? engine, profilePath: path)
+        if ProfileSearchEngine.appSettingFollows(profile: profileID),
+           let legacy = SearchEngine.allCases.first(where: { ChromiumSearchEngine($0).keyword == engine.keyword }) {
             store.settings.searchEngine = legacy
         }
+    }
+
+    /// Picks on profiles' cards waiting for the profile to load, by profile folder ("" is Default).
+    private var pending: [String: ChromiumSearchEngine] = [:]
+
+    private func setProfileDefault(_ engine: ChromiumSearchEngine, profilePath: String?) {
+        let key = profilePath ?? ""
+        if CraCEFRuntime.loadState(ofProfile: profilePath) == 2 {
+            pending[key] = nil
+            if !setDefault(engine, profilePath: profilePath) { CraLog.note("search engine: the profile refused \(engine.keyword)") }
+            return
+        }
+        // Chromium takes a profile's prefs only once it has loaded it (a space's page loads it): until then the pick
+        // waits here, and searches and the card read it.
+        let waiting = pending[key] != nil
+        pending[key] = engine
+        CraLog.note("search engine: \(engine.keyword) waits for its profile to load")
+        if !waiting { applyWhenLoaded(profilePath) }
+    }
+
+    private func applyWhenLoaded(_ profilePath: String?) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self, let engine = self.pending[profilePath ?? ""] else { return }
+            guard CraCEFRuntime.loadState(ofProfile: profilePath) == 2 else { return self.applyWhenLoaded(profilePath) }
+            self.pending[profilePath ?? ""] = nil
+            let ok = self.setDefault(engine, profilePath: profilePath)
+            CraLog.note("search engine: \(engine.keyword) \(ok ? "set" : "refused") once its profile loaded")
+        }
+    }
+
+    /// Chromium's record of an engine picked as the profile's default (DefaultSearchManager): empty until one is.
+    static let pickedGUIDPref = "default_search_provider.guid"
+
+    private func hasOwnPick(profilePath: String?) -> Bool {
+        guard let json = CraCEFRuntime.preference(Self.pickedGUIDPref, forProfile: profilePath),
+              let guid = try? JSONSerialization.jsonObject(with: Data(json.utf8), options: .fragmentsAllowed) as? String else { return false }
+        return !guid.isEmpty
+    }
+
+    private static func preferencesFile(_ profilePath: String) -> URL {
+        URL(fileURLWithPath: profilePath, isDirectory: true).appendingPathComponent("Preferences")
     }
 
     /// Makes `engine` the profile's default, as picking it on the settings page does.
@@ -58,6 +108,27 @@ final class SearchEngines {
         guard let json = CraCEFRuntime.preference(pref, forProfile: profilePath),
               let d = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] else { return nil }
         return ChromiumSearchEngine(templateURLData: d)
+    }
+
+    /// Profiles whose space-trigger choice was looked at this run (#944).
+    private var spaceDefaultChecked: Set<String> = []
+
+    /// Whether Space after a keyword scopes the command bar in this profile, as "Activate keyword shortcuts with" on
+    /// the settings page says. A loaded profile that never picked takes Arc's Tab alone, once (SiteSearch.takesArcSpaceDefault).
+    func spaceTriggers(profilePath: String?) -> Bool {
+        let key = profilePath ?? ""
+        let live = CraCEFRuntime.preference(SiteSearch.spaceTriggersPref, forProfile: profilePath)
+        if live != nil, !spaceDefaultChecked.contains(key) {
+            spaceDefaultChecked.insert(key)
+            let dir = profilePath.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? AppPaths.chromiumCache.appendingPathComponent("Default", isDirectory: true)
+            let file = try? Data(contentsOf: dir.appendingPathComponent("Preferences"))
+            if SiteSearch.takesArcSpaceDefault(livePrefJSON: live, preferencesFile: file),
+               CraCEFRuntime.setPreference(SiteSearch.spaceTriggersPref, json: "false", forProfile: profilePath) {
+                CraLog.note("search engines: keyword shortcuts take Tab alone, as Arc's, in a profile that never picked")
+                return false
+            }
+        }
+        return SiteSearch.spaceTriggers(prefJSON: live)
     }
 
     /// Every row of the profile's keywords table, as the settings page lists them.
@@ -85,7 +156,7 @@ final class SearchEngines {
                 guard let self, source?.isCancelled == false else { return }
                 // Another bar may already have picked up a newer edit.
                 let cachedDate = self.keywordCache[file.path]?.modified ?? .distantPast
-                if cachedDate <= modified {
+                if cachedDate.isAtOrBefore(modified) {
                     self.keywordCache[file.path] = (modified, engines)
                 }
                 onChange()

@@ -117,6 +117,7 @@ enum SidebarMenus {
         }
         add(menu, action: "duplicateTab", "Duplicate") { store.duplicateTab(id, window: ui.windowID) }
         moveToItems(menu, [id], list: list)
+        moveToFolderItems(menu, id, list: list)
         menu.addItem(.separator())
         if m.pinned {
             // Arc's Remove Pin archives the tab (StorableArchiveItems, reason manual).
@@ -174,6 +175,26 @@ enum SidebarMenus {
         }
         sub.addItem(.separator())
         add(sub, "New Space…") { actions.newSpaceWith(ids) }
+    }
+
+    /// Move to Folder ▸ on a tab (discussion #987, Victor's call, 1 Dec 2026; Arc's tab menu only had Move to for
+    /// spaces, Zen's has this): the folders of the tab's space, each nested one indented under its parent
+    /// (FolderMoveTarget.menu), the one it's in ticked, then New Folder with the tab in it, named in place.
+    private static func moveToFolderItems(_ menu: NSMenu, _ id: UUID, list: SpaceListView) {
+        let store = list.store, ui = list.ui
+        guard let space = store.spaceID(ofItem: id).flatMap(store.space) else { return }
+        let sub = submenu(menu, "Move to Folder")
+        let moving = store.splitContaining(id)?.id ?? id
+        let current = store.item(moving)?.parentID
+        for target in FolderMoveTarget.menu(in: space, children: { store.children(of: $0) }) {
+            let row = add(sub, target.name, on: target.folderID == current) {
+                guard target.folderID != current else { return }
+                _ = store.moveTabToFolder(id, folder: target.folderID, window: ui.windowID)
+            }
+            row.indentationLevel = target.depth
+        }
+        if !sub.items.isEmpty { sub.addItem(.separator()) }
+        add(sub, "New Folder") { ui.renamingID = store.createFolder(with: [moving]).id }
     }
 
     /// The menu on a tab that is one of several picked with ⌘/⇧-click (#356): Arc's rows for every
@@ -323,16 +344,42 @@ enum SidebarMenus {
         let requests = submenu(menu, entry?.presentation.menuTitle ?? item.title ?? "Live Folder", image: entry?.icon)
         note(requests, manager.refreshing.contains(id) ? "Updating…" : LiveFolderText.lastUpdate(live))
         if let detail = live.plugin?.detailLabel { note(requests, detail) }
-        add(requests, "Refresh") { manager.refresh(id) }
-        requests.addItem(.separator())
-        for filter in entry?.presentation.filters ?? [] {
-            let on = live.plugin?.filters.contains(filter.id) == true
-            add(requests, filter.title, on: on) {
-                store.updateLiveFolder(id) { live in
-                    if on { live.plugin?.filters.removeAll { $0 == filter.id } }
-                    else { live.plugin?.filters.append(filter.id) }
+        if let intervals = entry?.presentation.refreshIntervals, !intervals.isEmpty {
+            let sub = submenu(requests, "Fetch Interval")
+            let defaultInterval = entry?.presentation.defaultRefreshInterval ?? LiveFolderManager.refreshInterval
+            let current = live.effectiveRefreshInterval(default: defaultInterval)
+            for seconds in intervals {
+                add(sub, LiveFolderRefreshInterval.title(for: seconds), on: abs(current - seconds) < 1) {
+                    store.updateLiveFolder(id) { $0.refreshInterval = seconds }
+                    manager.refreshStale()
                 }
-                manager.refresh(id, force: true)
+            }
+        }
+        add(requests, "Refresh") { manager.refresh(id) }
+        if !(entry?.presentation.filters ?? []).isEmpty {
+            requests.addItem(.separator())
+            for filter in entry?.presentation.filters ?? [] {
+                let on = live.plugin?.filters.contains(filter.id) == true
+                add(requests, filter.title, on: on) {
+                    store.updateLiveFolder(id) { live in
+                        if on { live.plugin?.filters.removeAll { $0 == filter.id } }
+                        else { live.plugin?.filters.append(filter.id) }
+                    }
+                    manager.refresh(id, force: true)
+                }
+            }
+        }
+        if let groups = entry?.presentation.optionGroups, !groups.isEmpty {
+            requests.addItem(.separator())
+            for group in groups {
+                let selected = live.plugin?.selectedOption(for: group)
+                let sub = submenu(requests, group.title)
+                for choice in group.choices {
+                    add(sub, choice.title, on: selected == choice.id) {
+                        store.updateLiveFolder(id) { $0.plugin?.settings[group.id] = choice.id }
+                        manager.refresh(id, force: true)
+                    }
+                }
             }
         }
         let repos = store.liveRepositories(id, fetched: manager.repositories[id])
@@ -428,6 +475,9 @@ enum SidebarMenus {
                     try await LiveFolderManager.shared.updateSignIn(&configuration, entry: entry)
                     guard let folder = store.createPluginFolder(configuration, title: entry.presentation.folderTitle, inSpace: space,
                         legacySource: entry.package.manifest.legacySource) else { return }
+                    if let interval = entry.presentation.defaultRefreshInterval {
+                        store.updateLiveFolder(folder.id) { $0.refreshInterval = interval }
+                    }
                     store.setExpanded(folder.id, true)
                     LiveFolderManager.shared.refresh(folder.id, force: true)
                 } catch { AppDialog(title: "Could not add live folder", message: error.localizedDescription).runModal(over: window) }
@@ -441,7 +491,8 @@ enum SidebarMenus {
         dialog.present(over: window) { response in
             guard response == .alertFirstButtonReturn else { return }
             let input = (dialog.input ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let address = LiveFolderPluginConfiguration.normalizedAddress(input.isEmpty ? setup.defaultValue : input) else {
+            guard let address = LiveFolderPluginConfiguration.normalizedAddress(input.isEmpty ? setup.defaultValue : input,
+                                                                                   allowQuery: setup.allowQuery == true) else {
                 DispatchQueue.main.async { AppDialog(title: setup.invalidTitle, message: setup.invalidMessage).runModal(over: window) }
                 return
             }
@@ -548,34 +599,11 @@ enum SidebarMenus {
 
     // MARK: The list
 
-    static func spaceList(_ list: SpaceListView) -> NSMenu {
-        let store = list.store, actions = list.actions
-        let space = list.spaceID
-        let menu = menu()
-        // Arc's sidebar menu starts with the space's look, as the header's does (#170).
-        if let s = store.space(space) {
-            if let header = list.header, !store.hidesSpaceHeader(space) {
-                add(menu, "Change Space Icon…") { [weak header] in if let header { actions.changeSpaceIcon(s, header) } }
-                add(menu, "Rename Space…") { [weak header] in header?.beginRename() }
-            }
-            add(menu, "Edit Theme Color…") { actions.editSpaceTheme(s) }
-            menu.addItem(.separator())
-        }
-        add(menu, action: "newTab", "New Tab") { actions.openCommandBar(.newTab) }
-        add(menu, action: "newFolder") { actions.performAction("newFolder") }
-        let liveFolders = submenu(menu, "Live Folders")
-        addLiveFolderPlugins(to: liveFolders, space: space, store: store, window: list.window)
-        menu.addItem(.separator())
-        if let s = store.space(space), !store.children(of: s.todayContainerID).isEmpty {
-            add(menu, action: "clearToday") { store.clearToday(space, playing: list.ui.audibleTabIDs) }
-        }
-        if let s = store.space(space) {
-            add(menu, action: "editSpace") { actions.editSpace(s) }
-        }
-        // With the header hidden (one space), its menu items live here.
-        if store.hidesSpaceHeader(space) {
-            add(menu, "Show Space Header") { store.settings.showSpaceHeaderOnSingleSpace = true }
-        }
-        return menu
+    /// A right-click on the list's empty part opens the header's menu, row for row, as in Arc 1.176.0 (captured
+    /// 30 Nov 2026); its Rename Space… opens Arc's dialog rather than the header's field. With the header hidden
+    /// (one space, or Settings ▸ Tabs ▸ Space header off) it is the header's menu still, offering Show Space Header
+    /// (SpaceMenuLayout).
+    static func spaceList(_ list: SpaceListView) -> NSMenu? {
+        list.header?.makeSpaceMenu(renamesInPlace: false)
     }
 }

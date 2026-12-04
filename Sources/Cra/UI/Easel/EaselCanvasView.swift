@@ -26,6 +26,16 @@ protocol EaselLive: AnyObject {
     func close()
 }
 
+/// The Easel's colours for the app's appearance: Arc's white Easel in Light, its veiled dark one in Dark (CraCore
+/// EaselTones, #1042). Read when drawn, so a change of appearance shows at the next draw.
+@MainActor
+enum EaselLook {
+    /// The app's appearance: macOS's, or View ▸ Appearance's, which sets NSApp.appearance (#362).
+    static var dark: Bool { NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua }
+    static var tones: EaselTones { EaselTones(dark: dark) }
+    static func color(_ i: EaselTones.Ink) -> NSColor { NSColor(srgbRed: i.r, green: i.g, blue: i.b, alpha: i.alpha) }
+}
+
 extension NSPasteboard.PasteboardType {
     /// Easel items copied in Cra (Arc: company.thebrowser.Browser.easelObject): their JSON, and the
     /// easel whose pictures they name.
@@ -53,19 +63,28 @@ final class EaselCanvasView: NSView {
     private let scroll = NSScrollView()
     private let sheet: EaselSheetView
     private let toolbar = EaselToolbar()
+    /// Shown in a Peek, which has no backdrop behind the canvas (EaselBrowser.usePeekLook).
+    var peekLook = false { didSet { if peekLook != oldValue { applyAppearance() } } }
+    /// The appearance changed and the canvas took the other palette (#1042).
+    var onAppearanceChange: (() -> Void)?
+
+    /// Watches the app's appearance (View ▸ Appearance and macOS's setting both reach NSApp's): the window keeps an
+    /// appearance of its own, so this view isn't told of the change (#1042).
+    private var appearanceWatch: NSKeyValueObservation?
+    private func watchAppearance() {
+        appearanceWatch = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
+            DispatchQueue.main.async { [weak self] in self?.applyAppearance() }
+        }
+    }
 
     init(document: Easel) {
         self.document = document
         store = EaselFiles.store(document.id)
-        // A new easel is on disk from the start, so Library ▸ Easels lists it.
-        let isNew = !FileManager.default.fileExists(atPath: store.url.path)
-        if isNew { store.saveNow(document) }
         sheet = EaselSheetView(document: document)
         super.init(frame: .zero)
         EaselFiles.opened(self)
-        if isNew { EaselFiles.listChanged() }
         wantsLayer = true
-        layer?.backgroundColor = NSColor(white: 0, alpha: 0.5).cgColor
+        layer?.backgroundColor = EaselLook.color(EaselLook.tones.canvas).cgColor
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         // Endless in every direction, and zoomable (#580; Arc: fixed width, grows down).
@@ -82,6 +101,7 @@ final class EaselCanvasView: NSView {
         center.addObserver(self, selector: #selector(settleNow), name: NSScrollView.didEndLiveMagnifyNotification, object: scroll)
         addSubview(scroll)
         addSubview(toolbar)
+        watchAppearance()
         sheet.onChange = { [weak self] doc in self?.changed(doc) }
         sheet.onDragged = { [weak self] in self?.updateExtent(shrink: false) }
         sheet.onToolDone = { [weak self] in self?.toolbar.tool = .pointer; self?.sheet.tool = .pointer }
@@ -108,7 +128,13 @@ final class EaselCanvasView: NSView {
         let renamed = doc.title != document.title
         document = doc
         settle()
-        guard !EaselFiles.deleted.contains(doc.id) else { return }
+        if EaselFiles.deleted.contains(doc.id) {
+            // Drawn on after its file went (a reopened tab or Peek): the user is making it again.
+            guard !FileManager.default.fileExists(atPath: store.url.path) else { return }
+            EaselFiles.deleted.remove(doc.id)
+            EaselFiles.listChanged()
+        }
+        edited = true
         store.save(doc)
         if renamed {
             onTitle(doc.title)
@@ -116,8 +142,11 @@ final class EaselCanvasView: NSView {
         }
     }
 
-    /// A deleted easel's tab, closing, writes nothing back.
-    func saveNow() { if !EaselFiles.deleted.contains(document.id) { store.saveNow(document) } }
+    /// Changed since it opened: an easel with no file (a row whose easel was deleted) is written only then.
+    private var edited = false
+
+    /// Closing: what is not on disk yet. A deleted easel's tab writes nothing back.
+    func saveNow() { if edited, !EaselFiles.deleted.contains(document.id) { store.saveNow(document) } }
 
     func focus() { window?.makeFirstResponder(sheet) }
 
@@ -128,6 +157,9 @@ final class EaselCanvasView: NSView {
     }
 
     func closeLives() { sheet.closeLives() }
+
+    /// A change made elsewhere (sync's merge): shown as Undo shows a step, saved, and not undoable.
+    func replace(with easel: Easel) { sheet.replace(with: easel) }
 
     var sheetView: EaselSheetView { sheet }
 
@@ -256,6 +288,12 @@ final class EaselSheetView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
     private var dragBefore: Easel?
     /// Arc's alignment guides while an item moves.
     private var guides: [Easel.Guide] = []
+    /// Arc's space handle (#1059): the line's height while the pointer is at the canvas's left edge.
+    private(set) var spaceLine: Double?
+    /// A drag of the space handle: where it started, the easel before it and where the handle is now.
+    private(set) var spaceDrag: (from: Double, before: Easel, now: Double)?
+    /// Screen points to a canvas point (the zoom), so the handle and its line keep their size on screen.
+    private var spaceScale: Double { max(Double(convert(NSSize(width: 1, height: 0), to: nil).width), 0.01) }
     static let guidesKey = "easelAlignmentGuides"
     static var usesGuides: Bool {
         get { UserDefaults.standard.object(forKey: guidesKey) as? Bool ?? true }
@@ -269,10 +307,10 @@ final class EaselSheetView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
     var profilePath: String?
     /// The capture under the pointer: its hover bar shows.
     private var hovered: UUID? { didSet { if hovered != oldValue { needsDisplay = true } } }
-    /// The canvas is dark: Arc's palette swaps black and white.
-    static let dark = true
+    /// The canvas is dark: Arc's palette swaps black and white. Light in Light appearance (#1042).
+    static var dark: Bool { EaselLook.dark }
 
-    static let ink = NSColor(white: 1, alpha: 0.92)
+    static var ink: NSColor { EaselLook.color(EaselLook.tones.ink) }
     static let selection = NSColor(srgbRed: 0.47, green: 0.71, blue: 0.95, alpha: 1)
     static let arcSelection = NSColor(srgbRed: 127 / 255, green: 184 / 255, blue: 214 / 255, alpha: 1)
 
@@ -285,7 +323,7 @@ final class EaselSheetView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
         title.focusRingType = .none
         title.alignment = .center
         title.font = Self.font(document.titleStyle, size: document.titleSize ?? 34, title: true)
-        title.textColor = .white
+        title.textColor = Self.ink
         title.placeholderString = "Untitled Easel"
         title.delegate = self
         title.onFocus = { [weak self] in self?.selected = nil; self?.titlePicked = true }
@@ -375,6 +413,13 @@ final class EaselSheetView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
         syncLives()
     }
 
+    /// The easel as changed elsewhere: nothing before it can be undone, so ⌘Z never takes the change back.
+    func replace(with easel: Easel) {
+        history = EaselHistory()
+        dragBefore = nil
+        show(easel)
+    }
+
     @objc func undo(_ sender: Any?) {
         window?.makeFirstResponder(self)
         if let back = history.undo(document) { show(back) }
@@ -448,6 +493,36 @@ final class EaselSheetView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
             p.lineWidth = 1
             p.stroke()
         }
+        drawSpaceHandle()
+    }
+
+    /// Arc's space handle (#1059): over the canvas's left edge, a faint line across at the pointer with the selection
+    /// outline on what it would move; while the handle is dragged, the handle alone.
+    private func drawSpaceHandle() {
+        let k = spaceScale, h = Easel.SpaceHandle.self, view = visibleRect
+        let y: Double
+        if let line = spaceLine {
+            y = line
+            Self.arcSelection.setStroke()
+            for id in document.movedBySpace(at: line) {
+                guard let item = item(id) else { continue }
+                let path = NSBezierPath(rect: rect(item.frame).insetBy(dx: -1, dy: -1))
+                path.lineWidth = 2
+                path.stroke()
+            }
+            NSColor.black.withAlphaComponent(h.lineAlpha).setFill()
+            NSRect(x: view.minX, y: line - h.lineWidth / k / 2, width: view.width, height: h.lineWidth / k).fill()
+        } else if let drag = spaceDrag {
+            y = drag.now
+        } else {
+            return
+        }
+        let f = rect(h.frame(edge: Double(view.minX), y: y, scale: k))
+        Self.arcSelection.setFill()
+        NSBezierPath(roundedRect: f, xRadius: h.corner / k, yRadius: h.corner / k).fill()
+        NSColor.black.setFill()
+        let inner = f.insetBy(dx: h.ring / k, dy: h.ring / k), r = (h.corner - h.ring / 2) / k
+        NSBezierPath(roundedRect: inner, xRadius: r, yRadius: r).fill()
     }
 
     /// A shade as Arc draws it: its hex in sRGB, or in Display P3 for the two Arc keeps there.
@@ -533,6 +608,16 @@ final class EaselSheetView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
         dragBefore = nil
         band = nil
         soloOnUp = nil
+        // The space handle at the canvas's left edge (#1059): what the line crosses and what is below it moves with the
+        // drag; nothing is picked meanwhile.
+        if tool == .pointer, !editsImage, Easel.SpaceHandle.reaches(x: p.x, edge: Double(visibleRect.minX), scale: spaceScale) {
+            picked = []
+            spaceLine = nil
+            spaceDrag = (p.y, document, p.y)
+            dragStart = nil
+            needsDisplay = true
+            return
+        }
         switch tool {
         case .pointer:
             // ⌘ or ⇧ adds the clicked item to the picks or takes it out, as everywhere on the Mac (#580).
@@ -609,6 +694,16 @@ final class EaselSheetView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if let space = spaceDrag {
+            autoscroll(with: event)
+            let y = point(event).y
+            spaceDrag?.now = y
+            document = space.before.makingSpace(at: space.from, by: y - space.from)
+            for item in document.items { texts[item.id]?.frame = rect(item.frame) }
+            needsDisplay = true
+            onDragged()
+            return
+        }
         guard let start = dragStart, let last = dragLast else { return }
         // A drag past the view's edge scrolls on: the canvas has no edge (#580).
         autoscroll(with: event)
@@ -670,6 +765,16 @@ final class EaselSheetView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if let space = spaceDrag {
+            spaceDrag = nil
+            if space.before != document {
+                history.record(space.before, "Move")
+                onChange(document)
+                window?.invalidateCursorRects(for: self)
+            }
+            needsDisplay = true
+            return
+        }
         defer { dragStart = nil; dragLast = nil; preview = nil; stroke = []; resizing = nil; dragBefore = nil; guides = []; band = nil; soloOnUp = nil }
         switch tool {
         case .pointer:
@@ -701,6 +806,8 @@ final class EaselSheetView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
     /// The capture under the pointer shows its hover bar.
     override func mouseMoved(with event: NSEvent) {
         let p = point(event)
+        let line = tool == .pointer && !editsImage && Easel.SpaceHandle.reaches(x: p.x, edge: Double(visibleRect.minX), scale: spaceScale) ? p.y : nil
+        if line != spaceLine { spaceLine = line; needsDisplay = true }
         let hit = document.item(at: p)
         if let hit, case .capture = hit.kind { hovered = hit.id } else { hovered = nil }
         // Arc's tooltip over a link card: its whole title and its address.
@@ -712,7 +819,10 @@ final class EaselSheetView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
         }
     }
 
-    override func mouseExited(with event: NSEvent) { hovered = nil }
+    override func mouseExited(with event: NSEvent) {
+        hovered = nil
+        if spaceLine != nil { spaceLine = nil; needsDisplay = true }
+    }
 
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 51 || event.keyCode == 117, !picked.isEmpty {  // Delete, Forward Delete
@@ -950,15 +1060,20 @@ final class EaselSheetView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
 
     // MARK: Live captures
 
-    /// Live pages for the captures that show one, while the easel is in a window.
+    /// Live pages for the captures that show one, while the easel is on screen: in a window and not hidden. A hidden
+    /// tab stays in its window, so its live pages kept taking a picture of their page every second. A paused card keeps
+    /// its last picture until its page is back.
     func syncLives() {
-        let wanted: [UUID: Easel.Capture] = window == nil ? [:] : Dictionary(uniqueKeysWithValues: document.items.compactMap { item in
+        let live: [UUID: Easel.Capture] = Dictionary(uniqueKeysWithValues: document.items.compactMap { item in
             if case .capture(let c) = item.kind, c.live == true, c.canGoLive { return (item.id, c) }
             return nil
         })
-        for (id, live) in lives where wanted[id] == nil {
-            live.close()
+        let wanted = window == nil || isHiddenOrHasHiddenAncestor ? [:] : live
+        for (id, page) in lives where wanted[id] == nil {
+            page.close()
             lives[id] = nil
+        }
+        for id in liveImages.keys where live[id] == nil {
             liveImages[id] = nil
             needsDisplay = true
         }
@@ -980,10 +1095,38 @@ final class EaselSheetView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
         }
     }
 
+    // A tab's page moves between its pane and the window's hidden pages by leaving its window and coming back in the
+    // same turn (BrowserManager.show): live pages follow once the move has settled, not at each step. They were closed
+    // and made again at every tab switch, 50 ms on the main thread (the easel scenario's budget).
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        syncLives()
+        syncLivesSoon()
     }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        syncLivesSoon()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        syncLivesSoon()
+    }
+
+    private var livesSyncQueued = false
+
+    private func syncLivesSoon() {
+        guard !livesSyncQueued else { return }
+        livesSyncQueued = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.livesSyncQueued = false
+            self.syncLives()
+        }
+    }
+
+    /// Live pages running now, for cra://debug?easelLives=.
+    var liveCount: Int { lives.count }
 
     func closeLives() {
         for live in lives.values { live.close() }
@@ -1144,7 +1287,9 @@ final class EaselSheetView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
         selected = item.id
         let easel = document.id
         EaselHooks.fetchLink?(url) { [weak self] meta, picture, icon in
-            guard let self, self.document.id == easel, let i = self.document.items.firstIndex(where: { $0.id == item.id }),
+            // Deleted meanwhile: filling the card in would make the easel again.
+            guard let self, self.document.id == easel, !EaselFiles.deleted.contains(easel),
+                  let i = self.document.items.firstIndex(where: { $0.id == item.id }),
                   case .link(var link) = self.document.items[i].kind else { return }
             link.title = meta?.title ?? link.title
             link.summary = meta?.summary
@@ -1228,9 +1373,19 @@ final class EaselSheetView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
         placeColorPicker()
     }
 
-    /// A text's colour: its shade in the easel's palette (#658), else the canvas's white ink.
+    /// A text's colour: its shade in the easel's palette (#658), else the canvas's ink (white, black in Light).
     private func textColor(of item: Easel.Item) -> NSColor {
-        item.shade.map { Self.color($0, palette: document.palette, dark: Self.dark) } ?? .white
+        item.shade.map { Self.color($0, palette: document.palette, dark: Self.dark) } ?? Self.ink
+    }
+
+    /// cra://debug?easelLook: the title's colour.
+    var debugTitleColor: NSColor? { title.textColor }
+
+    /// The app's appearance changed (#1042): the title, the texts and the shapes take the other palette.
+    func appearanceChanged() {
+        title.textColor = Self.ink
+        for item in document.items { texts[item.id]?.textColor = textColor(of: item) }
+        needsDisplay = true
     }
 
     /// Scenarios (#658): the first text box picked, the picker's colour `name` applied as a click on its dot
@@ -1482,13 +1637,16 @@ final class EaselToolbar: NSView {
         .pointer: "Select", .image: "Image", .text: "Text", .ellipse: "Ellipse", .rectangle: "Rectangle", .arrow: "Arrow", .freehand: "Draw",
     ]
     // Measured on a gold space: bar #100D00 (backgroundExtra), picked #716328, glyphs #FAEEC2.
-    private static let bar = NSColor(srgbRed: 0.06, green: 0.05, blue: 0.0, alpha: 0.96)
-    private static let picked = NSColor(white: 1, alpha: 0.22)
-    private static let glyph = NSColor(white: 1, alpha: 0.92)
+    private static var bar: NSColor { EaselLook.color(EaselLook.tones.toolBar) }
+    /// cra://debug?easelLook: the bar's fill.
+    var debugFill: NSColor { Self.bar }
+    private static var picked: NSColor { EaselLook.color(EaselLook.tones.toolPicked) }
+    private static var glyph: NSColor { EaselLook.color(EaselLook.tones.toolGlyph) }
     // Arc 1.173.1 on a purple space (17 Nov 2026): bar #080913, picked #4E4F7F, under the
     // pointer #393A58, the line before Duplicate #20212A. Here as the same steps over Cra's bar.
-    private static let hover = NSColor(white: 1, alpha: 0.145)
-    private static let line = NSColor(white: 1, alpha: 0.1)
+    // In Light (#1042): Arc's FloatingElementBackground white, ToolbarIcon glyphs, CaptureButtonHovered / Pressed.
+    private static var hover: NSColor { EaselLook.color(EaselLook.tones.toolHover) }
+    private static var line: NSColor { EaselLook.color(EaselLook.tones.toolLine) }
 
     /// The button under the pointer (Arc: a darker fill than the picked tool's, and the tool's key).
     private(set) var hovered: EaselToolbarLayout.Item? { didSet { if hovered != oldValue { needsDisplay = true } } }
@@ -1589,4 +1747,28 @@ final class EaselMenuItem: NSMenuItem {
     }
     required init(coder: NSCoder) { fatalError() }
     @objc private func fire() { run() }
+}
+
+extension EaselCanvasView {
+    /// The app's appearance changed (View ▸ Appearance, or macOS's): the canvas, its sheet and the tool bar take the
+    /// other palette (#1042), and `onAppearanceChange` tells the page's browser, which reports the toolbar colour.
+    func applyAppearance() {
+        layer?.backgroundColor = EaselLook.color(peekLook ? EaselLook.tones.peekCanvas : EaselLook.tones.canvas).cgColor
+        sheet.appearanceChanged()
+        toolbar.needsDisplay = true
+        onAppearanceChange?()
+    }
+}
+
+extension EaselCanvasView {
+    /// cra://debug?easelLook (#1042): "canvas=#RRGGBBAA title=#RRGGBB tools=#RRGGBB dark=<0|1>", the colours drawn now.
+    var debugLook: String {
+        func hex(_ c: NSColor?) -> String {
+            guard let c = c?.usingColorSpace(.sRGB) else { return "-" }
+            return String(format: "#%02X%02X%02X", Int((c.redComponent * 255).rounded()), Int((c.greenComponent * 255).rounded()),
+                          Int((c.blueComponent * 255).rounded())) + (c.alphaComponent < 1 ? String(format: "@%.2f", c.alphaComponent) : "")
+        }
+        let canvas = layer?.backgroundColor.flatMap(NSColor.init(cgColor:))
+        return "canvas=\(hex(canvas)) title=\(hex(sheet.debugTitleColor)) tools=\(hex(toolbar.debugFill)) dark=\(EaselLook.dark ? 1 : 0)"
+    }
 }

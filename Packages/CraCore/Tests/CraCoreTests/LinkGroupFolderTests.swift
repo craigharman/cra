@@ -1,0 +1,138 @@
+import CraCore
+import Foundation
+import Testing
+
+/// Settings ▸ Links ▸ "Group links you ⌘-click" (after Dia): where a ⌘-clicked link's tab goes.
+struct LinkGroupFolderTests {
+    let space = UUID()
+    let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+
+    func tab(_ parent: UUID) -> SidebarItem { var t = SidebarItem.tab("https://example.com", title: "t", parent: parent); t.createdAt = t0; return t }
+
+    func lookup(_ all: [SidebarItem]) -> (UUID) -> SidebarItem? {
+        let byID = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
+        return { byID[$0] }
+    }
+
+    /// A loose Today tab: a new "Group N" folder in its place, the tab and then the link's in it (Dia 1.58.1).
+    @Test func aTodayTabStartsAGroupInItsPlace() {
+        var today = SidebarItem.container(.today(spaceID: space))
+        let a = tab(today.id), source = tab(today.id)
+        today.children = [a.id, source.id]
+        let plan = LinkGroupFolder.plan(source: source.id, item: lookup([today, a, source]), folderTitles: ["Group 1", "Work"],
+                                       today: today.id, pending: nil)
+        #expect(plan == .group(parent: today.id, index: 1, name: "Group 2"))
+    }
+
+    /// A tab already in a link group sends its links to the group's end.
+    @Test func aTabInAGroupAddsToItsEnd() {
+        var today = SidebarItem.container(.today(spaceID: space))
+        var group = SidebarItem.folder("Group 1", parent: today.id)
+        group.linkGroup = true
+        let source = tab(group.id), first = tab(group.id)
+        group.children = [source.id, first.id]
+        today.children = [group.id]
+        #expect(LinkGroupFolder.plan(source: source.id, item: lookup([today, group, source, first]), folderTitles: ["Group 1"],
+                                    today: today.id, pending: nil)
+                == .append(folder: group.id, index: 2))
+    }
+
+    /// A plain folder's tabs and a split's panes aren't grouped.
+    @Test func otherTabsAreNotGrouped() {
+        var today = SidebarItem.container(.today(spaceID: space))
+        var folder = SidebarItem.folder("Reading", parent: today.id)
+        let inFolder = tab(folder.id)
+        folder.children = [inFolder.id]
+        var split = SidebarItem.split(parent: today.id)
+        let pane = tab(split.id)
+        split.children = [pane.id]
+        today.children = [folder.id, split.id]
+        var pinned = SidebarItem.container(.pinned(spaceID: space))
+        var pinnedSplit = SidebarItem.split(parent: pinned.id)
+        let pinnedPane = tab(pinnedSplit.id)
+        pinnedSplit.children = [pinnedPane.id]
+        pinned.children = [pinnedSplit.id]
+        let item = lookup([today, folder, inFolder, split, pane, pinned, pinnedSplit, pinnedPane])
+        for id in [inFolder.id, pane.id, pinnedPane.id] {
+            #expect(LinkGroupFolder.plan(source: id, item: item, folderTitles: [], today: today.id, pending: nil) == .none)
+        }
+    }
+
+    /// A pinned tab's or a favorite's links (#999, brady-sewall; Dia 1.58.2): the first opens loose and waits, the second
+    /// makes "Group N" in the first's place in Today with both; the pinned tab or favorite stays where it is.
+    @Test(.bug("https://github.com/VictorKildahl/cra/issues/999"))
+    func aPinnedTabOrFavoritesSecondLinkGathersTheFirst() {
+        var pinned = SidebarItem.container(.pinned(spaceID: space))
+        var pinnedFolder = SidebarItem.folder("Video", parent: pinned.id)
+        let inPinnedFolder = tab(pinnedFolder.id)
+        pinnedFolder.children = [inPinnedFolder.id]
+        let pinnedTab = tab(pinned.id)
+        pinned.children = [pinnedTab.id, pinnedFolder.id]
+        var favorites = SidebarItem.container(.favorites(spaceID: space))
+        let favorite = tab(favorites.id)
+        favorites.children = [favorite.id]
+        var today = SidebarItem.container(.today(spaceID: space))
+        let loose = tab(today.id), first = tab(today.id)
+        var folder = SidebarItem.folder("Reading", parent: today.id)
+        let filed = tab(folder.id)
+        folder.children = [filed.id]
+        today.children = [loose.id, first.id, folder.id]
+        let item = lookup([pinned, pinnedFolder, inPinnedFolder, pinnedTab, favorites, favorite, today, loose, first, folder, filed])
+        for id in [pinnedTab.id, inPinnedFolder.id, favorite.id] {
+            #expect(LinkGroupFolder.waitsForASecondLink(source: id, item: item))
+            #expect(LinkGroupFolder.plan(source: id, item: item, folderTitles: ["Group 1"], today: today.id, pending: nil) == .none,
+                    "the first link opens loose")
+            #expect(LinkGroupFolder.plan(source: id, item: item, folderTitles: ["Group 1"], today: today.id, pending: first.id)
+                    == .gather(parent: today.id, index: 1, name: "Group 2", first: first.id), "the second gathers it")
+        }
+        #expect(LinkGroupFolder.plan(source: favorite.id, item: item, folderTitles: [], today: today.id, pending: filed.id) == .none,
+                "a first link moved into a folder isn't gathered")
+        #expect(LinkGroupFolder.plan(source: favorite.id, item: item, folderTitles: [], today: today.id, pending: UUID()) == .none,
+                "nor one that closed")
+        #expect(!LinkGroupFolder.waitsForASecondLink(source: loose.id, item: item), "a Today tab groups at once instead")
+    }
+
+    /// More links from the same pinned tab or favorite join the group its first link made.
+    @Test(.bug("https://github.com/VictorKildahl/cra/issues/999"))
+    func aPinnedTabsNextLinksJoinItsGroup() {
+        var pinned = SidebarItem.container(.pinned(spaceID: space))
+        let source = tab(pinned.id), other = tab(pinned.id)
+        pinned.children = [source.id, other.id]
+        var today = SidebarItem.container(.today(spaceID: space))
+        var group = SidebarItem.folder("Group 1", parent: today.id)
+        group.linkGroup = true
+        group.linkGroupSource = source.id
+        let first = tab(group.id)
+        group.children = [first.id]
+        let loose = tab(today.id)
+        today.children = [loose.id, group.id]
+        let item = lookup([pinned, source, other, today, group, first, loose])
+        #expect(LinkGroupFolder.plan(source: source.id, item: item, folderTitles: ["Group 1"], today: today.id, pending: nil)
+                == .append(folder: group.id, index: 1))
+        #expect(LinkGroupFolder.plan(source: other.id, item: item, folderTitles: ["Group 1"], today: today.id, pending: nil)
+                == .none, "another pinned tab's link doesn't join it")
+        #expect(LinkGroupFolder.plan(source: first.id, item: item, folderTitles: ["Group 1"], today: today.id, pending: nil)
+                == .append(folder: group.id, index: 1), "a link from a tab in the group joins it too")
+    }
+
+    @Test func namesTakeTheLowestFreeNumber() {
+        #expect(LinkGroupFolder.name(taken: []) == "Group 1")
+        #expect(LinkGroupFolder.name(taken: ["Group 1", "Group 3"]) == "Group 2")
+    }
+
+    /// Down to one tab, a link group goes, a pinned tab's too (Dia 1.58.2); a plain folder never does.
+    @Test func aGroupWithOneTabLeftGoes() {
+        var group = SidebarItem.folder("Group 1", parent: nil)
+        group.linkGroup = true
+        group.children = [UUID(), UUID()]
+        #expect(!LinkGroupFolder.dissolves(group))
+        group.children.removeLast()
+        #expect(LinkGroupFolder.dissolves(group))
+        var plain = group
+        plain.linkGroup = nil
+        #expect(!LinkGroupFolder.dissolves(plain))
+        var pinnedLinks = group
+        pinnedLinks.linkGroupSource = UUID()
+        #expect(LinkGroupFolder.dissolves(pinnedLinks))
+    }
+}

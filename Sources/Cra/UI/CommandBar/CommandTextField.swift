@@ -166,6 +166,12 @@ final class CommandTextField {
             guard !suppressChange, let field else { return }
             let text = field.stringValue
             let deleting = text.count < lastTyped.count || (pendingCompletion != nil && text == lastTyped)
+            // Space typed (not pasted) after a keyword scopes the bar to its engine (#944).
+            let typedSpace = NSApp.currentEvent.map { $0.type == .keyDown && $0.charactersIgnoringModifiers == " " } ?? false
+            if controller.enterScopeBySpace(before: lastTyped, after: text, typed: typedSpace) {
+                pendingCompletion = nil
+                return
+            }
             undo?.adopt(field.currentEditor())
             undo?.typed(from: lastTyped, to: text)
             lastTyped = text
@@ -174,6 +180,14 @@ final class CommandTextField {
         }
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            // ⌃J and ⌃K move the selection, as in Arc (#1102): the field would delete to the end of the line on ⌃K
+            // (deleteToEndOfParagraph:) and do nothing on ⌃J (noop:).
+            if let e = NSApp.currentEvent, e.type == .keyDown,
+               let step = CommandBarSelectionKeys.step(character: e.charactersIgnoringModifiers,
+                                                       controlOnly: e.modifierFlags.intersection([.control, .command, .option, .shift]) == .control) {
+                controller.moveSelection(by: step)
+                return true
+            }
             switch selector {
             case #selector(NSResponder.moveDown(_:)):
                 controller.moveSelection(by: 1); return true

@@ -179,22 +179,32 @@ public enum MobileSearchSheet {
             self = !growsFromBar ? .standard : pageIsLight ? .lightPage : .darkPage
         }
 
-        /// Whether the field is frosted with the drawer's material: the drawer's is, the page
-        /// menu's sheet keeps its own grey field.
-        public var isFrosted: Bool { self != .standard }
+        /// What the open field is drawn with.
+        public enum Fill: Equatable, Sendable {
+            /// The sheet's own grey field.
+            case sheet
+            /// The page menu's address capsule: the bar's control fill and rim.
+            case capsule
+            /// The drawer's material alone, frosted.
+            case material
+        }
 
-        /// How much white the field lays over its material, so it reads a shade lighter than the
-        /// drawer behind it, still see-through: over a light page or a dark one, and over the tab
-        /// switcher one value whatever the app's appearance. Incognito's dark field is the
-        /// material alone. Nil keeps the sheet's own field colour.
-        public func whiteLift(incognito: Bool, overTabRow: Bool = false) -> CGFloat? {
+        /// The new tab drawer's field looks like the page menu's address capsule over any page
+        /// and over the tab switcher (asked for on 30 Nov 2026; before, a white lift over the
+        /// drawer's material). Incognito's dark field is the material alone, the menu having no
+        /// look for it; the page menu's address editor keeps the sheet's own field.
+        public func fill(incognito: Bool) -> Fill {
             switch self {
-            case .standard: nil
-            case _ where incognito: 0
-            case _ where overTabRow: 0.06
-            case .lightPage: 0.22
-            case .darkPage: 0.05
+            case .standard: .sheet
+            case _ where incognito: .material
+            case .lightPage, .darkPage: .capsule
             }
+        }
+
+        /// Whether the placeholder and the field's icons take the light page's pale ink, made for
+        /// the frosted field over a light page; on the capsule they take the usual grey.
+        public func lightInk(incognito: Bool) -> Bool {
+            self == .lightPage && fill(incognito: incognito) == .material
         }
     }
 
@@ -238,10 +248,15 @@ public enum MobileBottomBar {
         case lightPage
         /// The new tab drawer: thin, so the backdrop shows blurred through it.
         case drawer
+        /// The new tab drawer in dark mode: the thinnest, a neutral grey haze over it giving its
+        /// colour (`MobileNewTabDrawer.haze`), so about 40% of the backdrop shows through it.
+        case darkDrawer
     }
 
-    public static func material(drawerShowing: Bool, pageIsLight: Bool, incognito: Bool) -> Material {
-        if drawerShowing { return .drawer }
+    /// Matched in dark mode to jefvel's screenshots of the drawer over a light page and a dark one
+    /// (30 Nov 2026), where the thin material and its purple haze let too little through.
+    public static func material(drawerShowing: Bool, pageIsLight: Bool, incognito: Bool, darkMode: Bool) -> Material {
+        if drawerShowing { return darkMode && !incognito ? .darkDrawer : .drawer }
         return pageIsLight && !incognito ? .lightPage : .page
     }
 
@@ -255,14 +270,16 @@ public enum MobileBottomBar {
     }
 
     /// Whether the bar's plus and menu button take the light bar's dark grey ink, rim and glass.
-    /// A light app or a light page gives a light bar; incognito's black bar and the floating
-    /// buttons over the home or the tab row never do. `overDrawer`: the control sits on the new
-    /// tab drawer's colour, which is the dark one in a dark app even over a light page.
+    /// The bar is light over a light page and dark over a dark one, whatever the app's appearance
+    /// (jefvel's screenshots in light mode, 30 Nov 2026; before, a light app made it light over a
+    /// dark page too); incognito's black bar and the floating buttons over the home or the tab row
+    /// are never light. `overDrawer`: the control sits on the new tab drawer's colour, which
+    /// follows the app's appearance instead.
     public static func lightChrome(darkMode: Bool, pageIsLight: Bool, incognito: Bool,
                                    floats: Bool, overDrawer: Bool) -> Bool {
         if incognito || floats { return false }
-        if overDrawer, darkMode { return false }
-        return !darkMode || pageIsLight
+        if overDrawer { return !darkMode }
+        return pageIsLight
     }
 
     public struct Frames: Equatable {
@@ -300,12 +317,13 @@ public enum MobileBottomBar {
         return scale > 0 ? (top * scale).rounded() / scale : top
     }
 
-    /// How much of a page that runs on to the safe area's edge the bar covers with the bar
-    /// `progress` of the way down: from the bar's top to that edge, its whole height open and
-    /// nothing closed. The page is laid out clear of it frame by frame, so its visible bottom,
-    /// and a sticky or fixed `bottom: 0` on it, is always the bar's top.
+    /// How much of a page that runs on to the screen's bottom edge the bar covers with the bar
+    /// `progress` of the way down: from the bar's top to that edge, its whole height and the home
+    /// indicator's strip open, that strip alone closed. The page is laid out clear of it frame by
+    /// frame, so its visible bottom, and a sticky or fixed `bottom: 0` on it, is always the bar's
+    /// top, while the page itself shows under the bar's material down to the screen's edge.
     public static func covered(in size: CGSize, safeBottom: CGFloat, progress: CGFloat, scale: CGFloat = 0) -> CGFloat {
-        max(0, size.height - safeBottom - top(in: size, safeBottom: safeBottom, progress: progress, scale: scale))
+        max(0, size.height - top(in: size, safeBottom: safeBottom, progress: progress, scale: scale))
     }
 
     /// Where a drag up brings back the previous tab rather than opening the tab row (#537): the
@@ -317,13 +335,14 @@ public enum MobileBottomBar {
         return CGRect(x: 0, y: frames.bar.minY, width: (frames.tabs.maxX + frames.pill.minX) / 2, height: frames.bar.height)
     }
 
-    /// Where a drag up pulls the search sheet out of the pill (#623), as in Arc Search: the pill
-    /// with a thumb's slop either side, the bar's whole height. The rest of the bar's right half
-    /// still drags the tab row up.
+    /// Where a drag up pulls the new tab drawer out of the bar (#623): all of the bar right of the
+    /// tab button's zone (`previousTabZone`), the pill, the menu button and the bar between them,
+    /// its whole height (since 30 Nov 2026; before, the pill alone, as in Arc Search, the rest of
+    /// the bar dragging the tab row up).
     public static func searchPullZone(in size: CGSize, safeBottom: CGFloat) -> CGRect {
         let frames = frames(in: size, safeBottom: safeBottom)
-        let slop: CGFloat = 14
-        return CGRect(x: frames.pill.minX - slop, y: frames.bar.minY, width: frames.pill.width + 2 * slop, height: frames.bar.height)
+        let left = previousTabZone(in: size, safeBottom: safeBottom).maxX
+        return CGRect(x: left, y: frames.bar.minY, width: size.width - left, height: frames.bar.height)
     }
 
     /// Where a tap brings the bar back after scrolling put it away: the home indicator's strip
@@ -401,7 +420,9 @@ public struct MobileBarCollapse: Equatable {
     /// The least and the most the bar ever covers (`MobileBottomBar.covered`), given to WebKit up front (its minimum and
     /// maximum viewport insets): the page's `lvh` and `svh` hold still across the bar's travel,
     /// and only its visible viewport follows the bar.
-    public static let viewportInsets: (least: CGFloat, most: CGFloat) = (0, travel)
+    public static func viewportInsets(safeBottom: CGFloat) -> (least: CGFloat, most: CGFloat) {
+        (safeBottom, travel + safeBottom)
+    }
 
     /// A finger came down on the page: its drag starts afresh, so closing moves the bar at once
     /// and opening waits the dead zone, whichever way the last touch went.

@@ -1,6 +1,7 @@
 import Perception
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Installed unpacked extensions in Dia's card idiom, with the add/manage buttons under the
 /// card the way Dia places "Advanced Settings" under its Privacy card, then the Live Folder plugins.
@@ -21,7 +22,7 @@ struct ExtensionsPane: View {
                 SettingsHeader("Installed extensions")
                 SettingsCard {
                     SettingsCardRow {
-                        Text("No extensions installed. Add one from the Chrome Web Store, or an unpacked extension folder (the kind Chrome’s “Load unpacked” takes).")
+                        Text("No extensions installed. Add one from the Chrome Web Store, a signed .crx file, or an unpacked extension folder (the kind Chrome’s “Load unpacked” takes).")
                             .font(.system(size: 13)).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     } trailing: { EmptyView() }
@@ -43,9 +44,15 @@ struct ExtensionsPane: View {
                 }
                 }
             }
-            HStack {
-                Button("Add Unpacked Extension…") { addExtension() }
-                Spacer()
+            // Three buttons don't fit one row at the window's width: the ways to add one, then Chrome's page.
+            VStack(alignment: .leading, spacing: 7.5) {
+                HStack {
+                    Button("Add Unpacked Extension…") { addExtension() }
+                    // A signed package through Chrome's own installer, which checks it and keeps its updates (#1065).
+                    Button("Install from .crx File…") { installCrx() }
+                        .disabled(!store.settings.chromeEngine)
+                    Spacer()
+                }
                 Button("Open Chrome’s Extension Manager") { actions.openURL("chrome://extensions") }
                     .disabled(!store.settings.chromeEngine)
             }
@@ -54,6 +61,7 @@ struct ExtensionsPane: View {
             SettingsFootnote(store.settings.chromeEngine
                              ? (extensions.needsRestart ? "Restart Cra to apply the change." : "Extensions load when Cra starts.")
                              : "Extensions need the Chrome engine (Advanced tab).")
+            sidePanels
             // Live Folder plugins have no Arc tab either: they sit under the extensions.
             PluginsPane().settingsNested().padding(.top, 20)
         }
@@ -85,22 +93,25 @@ struct ExtensionsPane: View {
     private func extensionRow(_ e: ExtensionStore.Entry, section: ExtensionsLayout.Kind, profile: String?) -> some View {
         WithPerceptionTracking {
         SettingsCardRow {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("\(e.name) \(e.version)").font(.system(size: 13))
-                if !e.description.isEmpty {
-                    Text(e.description).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
-                }
-                switch section {
-                case .shared:
-                    Text(profilesLine(e)).font(.system(size: 11)).foregroundStyle(.secondary)
-                    if let home = ExtensionsLayout.homeLine(e.extensionID, shares: extensions.shares, names: names) {
-                        Text(home).font(.system(size: 11)).foregroundStyle(.secondary)
+            HStack(alignment: .top, spacing: 10) {
+                logo(e)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(e.name) \(e.version)").font(.system(size: 13))
+                    if !e.description.isEmpty {
+                        Text(e.description).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
                     }
-                case .craCopies:
-                    // Which profiles load Cra's copy (discussion #595).
-                    Text(profilesLine(e)).font(.system(size: 11)).foregroundStyle(.secondary)
-                case .profile:
-                    EmptyView()
+                    switch section {
+                    case .shared:
+                        Text(profilesLine(e)).font(.system(size: 11)).foregroundStyle(.secondary)
+                        if let home = ExtensionsLayout.homeLine(e.extensionID, shares: extensions.shares, names: names) {
+                            Text(home).font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
+                    case .craCopies:
+                        // Which profiles load Cra's copy (discussion #595).
+                        Text(profilesLine(e)).font(.system(size: 11)).foregroundStyle(.secondary)
+                    case .profile:
+                        EmptyView()
+                    }
                 }
             }
         } trailing: {
@@ -125,6 +136,38 @@ struct ExtensionsPane: View {
                 Button("Remove") { extensions.remove(e) }
             }
         }
+        }
+    }
+
+    /// Not in Arc, which has no side panel; after Dia 1.59, off by default (ExtensionSidePanelLook). It sits after
+    /// `extensionRow` in this file because scripts/settings-index.py files a switch under the last header above it
+    /// (#1089), and the extension rows' switches belong to their own sections, not to this one.
+    @ViewBuilder
+    private var sidePanels: some View {
+        WithPerceptionTracking {
+        @Perception.Bindable var store = store
+        SettingsHeader("Side panels").padding(.top, 20)
+        SettingsFeatureCard {
+            SettingsSwitchRow("Show the side panel’s name above its page",
+                              detail: "An extension’s icon, name and close button sit on the window’s color, as in Dia, and its page fills a rounded card under them, beside your page.",
+                              isOn: $store.settings.sidePanelHeaderAbove) { SettingsArt.sidePanelHeaderAbove }
+        }
+        }
+    }
+
+    /// The extension's logo, as chrome://extensions shows it; a puzzle piece for one without icons.
+    private func logo(_ e: ExtensionStore.Entry) -> some View {
+        WithPerceptionTracking {
+        let side = CGFloat(ExtensionIcons.settingsPoints)
+        return Group {
+            if let logo = e.logo {
+                Image(nsImage: logo).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
+            } else {
+                Image(systemName: "puzzlepiece.extension").font(.system(size: 20)).foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: side, height: side)
+        .accessibilityHidden(true)
         }
     }
 
@@ -236,6 +279,17 @@ struct ExtensionsPane: View {
                   actions: [DialogAction("Remove", role: .destructive), .cancel]).present(over: window) { response in
             if response == .alertFirstButtonReturn { extensions.removeShared(e) }
         }
+    }
+
+    private func installCrx() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        if let crx = UTType(filenameExtension: "crx") { panel.allowedContentTypes = [crx] }
+        panel.prompt = "Install"
+        panel.message = "Choose a signed extension package (.crx). Cra asks before adding it."
+        if panel.runModal() == .OK, let url = panel.url { error = actions.installCrx(url) }
     }
 
     private func addExtension() {
