@@ -18,11 +18,19 @@ fi
 # Compile for macOS 13 like the app: on a newer target Perception turns its Ventura API off.
 # Harnesses that build stub modules pass $CRA_TEST_TARGET to those too.
 CRA_TEST_TARGET="$(uname -m)-apple-macos13.0"
+# Only Perception's modules, never SwiftPM's own CraCore.swiftmodule beside them (Swift 6.2+ puts
+# them together): a harness imports harness-cracore.sh's library as CraCore, not that one.
+# Suites run in parallel, so links are made in place and nothing is removed.
+CRA_PERCEPTION_INCLUDE="$CRA_PERCEPTION_TEST_BIN/cra-perception-include"
+mkdir -p "$CRA_PERCEPTION_INCLUDE"
+for module in "$CRA_PERCEPTION_TEST_BIN"/*.swiftmodule "$CRA_PERCEPTION_TEST_BIN"/Modules/*.swiftmodule; do
+  [ -e "$module" ] || continue
+  case "${module##*/}" in CraCore.swiftmodule|CraCoreTests.swiftmodule) continue ;; esac
+  ln -sfn "$module" "$CRA_PERCEPTION_INCLUDE/${module##*/}"
+done
 CRA_PERCEPTION_SWIFTC_FLAGS=(
   -target "$CRA_TEST_TARGET"
-  # Older SwiftPM puts modules in Modules/, newer (Swift 6.2+) next to the products.
-  -I "$CRA_PERCEPTION_TEST_BIN/Modules"
-  -I "$CRA_PERCEPTION_TEST_BIN"
+  -I "$CRA_PERCEPTION_INCLUDE"
   -load-plugin-executable "$CRA_PERCEPTION_MACRO#PerceptionMacros"
   "$CRA_PERCEPTION_TEST_BIN/libCraPerceptionTestSupport.a"
 )

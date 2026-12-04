@@ -15,8 +15,20 @@ cracore_build() {
   root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
   jobs="${CRA_SWIFTC_JOBS:-$(sysctl -n hw.ncpu)}"
   flags="${CRA_TEST_SWIFTC_FLAGS:-}"
+  # Fork: CraCore uses Perception and targets macOS 13 (docs/ventura-port.md), so the library builds
+  # with perception-test-flags.sh. Perception's archive goes into the library whole and leaves the
+  # harness's own line: one copy, so a view in the harness tracks a model in CraCore.
+  [ -n "${CRA_PERCEPTION_SWIFTC_FLAGS+x}" ] || source "$root/scripts/perception-test-flags.sh"
+  local perception=() harness_perception=() f
+  for f in "${CRA_PERCEPTION_SWIFTC_FLAGS[@]}"; do
+    case "$f" in
+      *.a) perception+=(-Xlinker -force_load -Xlinker "$f") ;;
+      *) perception+=("$f"); harness_perception+=("$f") ;;
+    esac
+  done
+  CRA_PERCEPTION_SWIFTC_FLAGS=("${harness_perception[@]}")
   local sources=("$root"/Packages/CraCore/Sources/CraCore/*.swift "$root"/Packages/CraCore/Sources/CraCore/Perf/*.swift)
-  tag="$(printf '%s\n' "$flags" "$(xcrun swiftc --version 2>&1)" | shasum | cut -c1-12)"
+  tag="$(printf '%s\n' "$flags" "${perception[*]}" "$(xcrun swiftc --version 2>&1)" | shasum | cut -c1-12)"
   key="$({ printf '%s\n' "${sources[@]#"$root"/}"; cat "${sources[@]}"; } | shasum | cut -c1-12)"
   cache="$root/build/harness-cracore"
   dir="$cache/$tag-$key"
@@ -26,7 +38,7 @@ cracore_build() {
     echo "Building CraCore for the harnesses (again only when it changes)" >&2
     # $flags unquoted on purpose: it is a list of swiftc flags, as on every harness's line.
     # shellcheck disable=SC2086
-    if ! xcrun swiftc -swift-version 5 -parse-as-library $flags -j "$jobs" \
+    if ! xcrun swiftc -swift-version 5 -parse-as-library $flags "${perception[@]}" -j "$jobs" \
         -emit-library -emit-module -module-name CraCore -emit-module-path "$tmp/CraCore.swiftmodule" \
         -Xlinker -install_name -Xlinker @rpath/libCraCore.dylib \
         "${sources[@]}" -o "$tmp/libCraCore.dylib"; then
@@ -39,7 +51,7 @@ cracore_build() {
     # Another harness got there first: keep its copy (mv onto a folder would move this one inside it).
     if [ -d "$dir" ]; then rm -rf "$tmp"; else mv "$tmp" "$dir" 2>/dev/null || rm -rf "$tmp"; fi
   fi
-  CRACORE=(-j "$jobs" -I "$dir" -L "$dir" -lCraCore
+  CRACORE=(-j "$jobs" "${harness_perception[@]}" -I "$dir" -L "$dir" -lCraCore
            -Xlinker -rpath -Xlinker "$dir" -Xlinker -rpath -Xlinker @executable_path
            "$root/Sources/Cra/App/CraCoreExports.swift")
   [ -z "${CRA_TEST_KEEP:-}" ] || cp "$dir/libCraCore.dylib" "$CRA_TEST_KEEP/"
