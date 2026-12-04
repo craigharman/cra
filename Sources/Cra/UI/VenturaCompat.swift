@@ -124,3 +124,52 @@ extension NSRunningApplication {
         }
     }
 }
+
+extension View {
+    /// ↓ and ↑ while this field has the keyboard call `move(1)` and `move(-1)` instead of moving its text cursor.
+    /// `.onKeyPress` on macOS 14 and later; Ventura has none, so a key-down monitor while `focused`.
+    @ViewBuilder func onVerticalArrows(focused: Bool, _ move: @escaping (Int) -> Void) -> some View {
+        if #available(macOS 14.0, *) {
+            onKeyPress(.downArrow) { move(1); return .handled }
+                .onKeyPress(.upArrow) { move(-1); return .handled }
+        } else {
+            background(VerticalArrowMonitor(active: focused, move: move))
+        }
+    }
+}
+
+/// Ventura's stand-in for `.onKeyPress(.downArrow/.upArrow)`: takes those keys in this view's window while active.
+private struct VerticalArrowMonitor: NSViewRepresentable {
+    let active: Bool
+    let move: (Int) -> Void
+
+    func makeNSView(context: Context) -> NSView { NSView(frame: .zero) }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        context.coordinator.move = move
+        context.coordinator.set(active: active, in: view)
+    }
+
+    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) { coordinator.set(active: false, in: view) }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    @MainActor final class Coordinator {
+        var move: (Int) -> Void = { _ in }
+        private var monitor: Any?
+
+        func set(active: Bool, in view: NSView) {
+            if !active, let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+            guard active, monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak view] event in
+                guard let self, let window = view?.window, event.window === window,
+                      event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty else { return event }
+                switch event.keyCode {
+                case 125: self.move(1); return nil   // ↓
+                case 126: self.move(-1); return nil  // ↑
+                default: return event
+                }
+            }
+        }
+    }
+}

@@ -322,8 +322,7 @@ private struct SettingsSearchField: View {
                 .font(.system(size: 13))
                 .focused($focused)
                 .onSubmit { if let first = nav.selectedResult { nav.reveal(first) } }
-                .onKeyPress(.downArrow) { nav.moveSelection(1); return .handled }
-                .onKeyPress(.upArrow) { nav.moveSelection(-1); return .handled }
+                .onVerticalArrows(focused: focused) { nav.moveSelection($0) }
                 .onExitCommand { nav.endSearch() }
             if !nav.query.isEmpty {
                 Button { nav.query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
