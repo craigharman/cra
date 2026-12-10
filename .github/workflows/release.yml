@@ -22,8 +22,9 @@ name: Release
 #                                turns on Safe Browsing (docs/release.md)
 
 on:
-  push:
-    tags: ["v*"]
+  # Paused (Dec 2026): the Ventura port isn't needed any more. Uncomment to bring the automatic run back.
+  # push:
+  #   tags: ["v*"]
   workflow_dispatch:
     inputs:
       version:

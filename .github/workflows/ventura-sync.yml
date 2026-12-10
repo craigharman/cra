@@ -27,8 +27,9 @@ name: Ventura sync
 # only one that sees SYNC_TOKEN.
 
 on:
-  schedule:
-    - cron: "17 9 * * *"
+  # Paused (Dec 2026): the Ventura port isn't needed any more. Uncomment to bring the automatic run back.
+  # schedule:
+  #   - cron: "17 9 * * *"
   workflow_dispatch:
     inputs:
       tag:
